@@ -29,3 +29,9 @@ fun annualSalaryToHourlyWage(annualSalary: Double, hoursPerWeek: Double): Double
     require(hoursPerWeek > 0) { "Hours per week must be greater than zero" }
     return annualSalary / 52 / hoursPerWeek
 }
+
+fun hourlyWageToAnnualSalary(hourlyWage: Double, hoursPerWeek: Double): Double =
+    hourlyWage * hoursPerWeek * 52
+
+fun hourlyWageToMonthlySalary(hourlyWage: Double, hoursPerWeek: Double) : Double =
+    hourlyWage * hoursPerWeek * 4.345

@@ -11,12 +11,18 @@ class AddSubscriptionViewModel(
     private val repository: SubscriptionRepository
 ) : ViewModel() {
 
-    fun addSubscription(name: String, cost: Double, billingCycle: BillingCycle) {
+    fun addSubscription(
+        name: String,
+        cost: Double,
+        currency: String,
+        billingCycle: BillingCycle
+    ) {
         viewModelScope.launch {
             repository.addSubscription(
                 Subscription(
                     name = name,
                     cost = cost,
+                    currency = currency,
                     billingCycle = billingCycle,
                     nextRenewalDate = System.currentTimeMillis()
                 )
@@ -24,10 +30,21 @@ class AddSubscriptionViewModel(
         }
     }
 
-    fun updateSubscription(existing: Subscription, name: String, cost: Double, billingCycle: BillingCycle) {
+    fun updateSubscription(
+        existing: Subscription,
+        name: String,
+        cost: Double,
+        currency: String,
+        billingCycle: BillingCycle
+    ) {
         viewModelScope.launch {
             repository.updateSubscription(
-                existing.copy(name = name, cost = cost, billingCycle = billingCycle)
+                existing.copy(
+                    name = name,
+                    cost = cost,
+                    currency = currency,
+                    billingCycle = billingCycle
+                )
             )
         }
     }

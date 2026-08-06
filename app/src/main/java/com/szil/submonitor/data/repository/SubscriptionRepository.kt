@@ -15,6 +15,14 @@ class SubscriptionRepository(private val dao: SubscriptionDao) {
         }
     }
 
+    suspend fun deleteSubscriptions(subscriptions: List<Subscription>) {
+        subscriptions.forEach { dao.delete(it.toEntity()) }
+    }
+
+    suspend fun deleteAllSubscriptions() {
+        dao.deleteAll()
+    }
+
     suspend fun addSubscription(subscription: Subscription) {
         dao.insert(subscription.toEntity())
     }
@@ -28,12 +36,13 @@ class SubscriptionRepository(private val dao: SubscriptionDao) {
     }
 }
 
-// Mapping functions — the only place these two models ever touch
+
 private fun SubscriptionEntity.toDomainModel(): Subscription {
     return Subscription(
         id = id,
         name = name,
         cost = cost,
+        currency = currency,
         billingCycle = BillingCycle.valueOf(billingCycle),
         nextRenewalDate = nextRenewalDate,
         category = category
@@ -45,8 +54,10 @@ private fun Subscription.toEntity(): SubscriptionEntity {
         id = id,
         name = name,
         cost = cost,
+        currency= currency,
         billingCycle = billingCycle.name,
         nextRenewalDate = nextRenewalDate,
         category = category
     )
 }
+

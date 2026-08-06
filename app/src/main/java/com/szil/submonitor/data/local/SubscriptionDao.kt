@@ -20,4 +20,7 @@ interface SubscriptionDao {
 
     @Delete
     suspend fun delete(subscription: SubscriptionEntity)
+
+    @Query("DELETE FROM subscriptions")
+    suspend fun deleteAll()
 }
