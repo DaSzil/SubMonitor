@@ -9,6 +9,7 @@ import com.szil.submonitor.data.repository.WageRepository
 import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
 import com.szil.submonitor.domain.model.Subscription
 import com.szil.submonitor.domain.model.monthlyCost
+import com.szil.submonitor.domain.model.rollForwardIfPastDue
 import com.szil.submonitor.domain.model.toHoursWorked
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -37,6 +38,18 @@ class DashboardViewModel(
     private val exchangeRateRepository: ExchangeRateRepository
 ) : ViewModel() {
 
+    init {
+        viewModelScope.launch {
+            subscriptionRepository.getAllSubscriptions().collect { subs ->
+                subs.forEach { sub ->
+                    val rolled = sub.rollForwardIfPastDue()
+                    if (rolled.nextRenewalDate != sub.nextRenewalDate) {
+                        subscriptionRepository.updateSubscription(rolled)
+                    }
+                }
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {

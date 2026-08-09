@@ -33,5 +33,18 @@ fun annualSalaryToHourlyWage(annualSalary: Double, hoursPerWeek: Double): Double
 fun hourlyWageToAnnualSalary(hourlyWage: Double, hoursPerWeek: Double): Double =
     hourlyWage * hoursPerWeek * 52
 
-fun hourlyWageToMonthlySalary(hourlyWage: Double, hoursPerWeek: Double) : Double =
-    hourlyWage * hoursPerWeek * 4.345
+fun hourlyWageToMonthlySalary(hourlyWage: Double, hoursPerWeek: Double): Double =
+    (hourlyWage * hoursPerWeek * 52) / 12
+
+fun Subscription.rollForwardIfPastDue(now: Long = System.currentTimeMillis()): Subscription {
+    if (nextRenewalDate >= now) return this
+    val calendar = java.util.Calendar.getInstance().apply { timeInMillis = nextRenewalDate }
+    while (calendar.timeInMillis < now) {
+        when (billingCycle) {
+            BillingCycle.WEEKLY -> calendar.add(java.util.Calendar.WEEK_OF_YEAR, 1)
+            BillingCycle.MONTHLY -> calendar.add(java.util.Calendar.MONTH, 1)
+            BillingCycle.YEARLY -> calendar.add(java.util.Calendar.YEAR, 1)
+        }
+    }
+    return copy(nextRenewalDate = calendar.timeInMillis)
+}

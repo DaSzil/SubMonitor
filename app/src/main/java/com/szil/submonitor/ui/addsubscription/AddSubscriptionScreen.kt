@@ -20,6 +20,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +53,8 @@ import com.szil.submonitor.domain.model.BillingCycle
 import com.szil.submonitor.domain.model.DEFAULT_CATEGORIES
 import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
 import com.szil.submonitor.domain.model.Subscription
+import com.szil.submonitor.domain.model.formatRenewalDate
+import androidx.compose.material3.SelectableDates
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +82,11 @@ fun AddSubscriptionScreen(
     var nameError by remember { mutableStateOf<String?>(null) }
     var costError by remember { mutableStateOf<String?>(null) }
 
+    var renewalDate by remember {
+        mutableStateOf(existingSubscription?.nextRenewalDate ?: System.currentTimeMillis())
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+
     fun validate(): Boolean {
         var valid = true
         if (name.isBlank()) {
@@ -100,10 +110,10 @@ fun AddSubscriptionScreen(
         val cost = costText.toDoubleOrNull() ?: return
         if (isEditing) {
             existingSubscription?.let {
-                viewModel.updateSubscription(it, name, cost, currency, billingCycle, category)
+                viewModel.updateSubscription(it, name, cost, currency, billingCycle, category, renewalDate)
             }
         } else {
-            viewModel.addSubscription(name, cost, currency, billingCycle, category)
+            viewModel.addSubscription(name, cost, currency, billingCycle, category, renewalDate)
         }
         onNavigateBack()
     }
@@ -306,6 +316,29 @@ fun AddSubscriptionScreen(
                 }
             }
 
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Next renewal date",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Box {
+                OutlinedTextField(
+                    value = formatRenewalDate(renewalDate),
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable { showDatePicker = true }
+                )
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             if (isEditing) {
@@ -320,6 +353,37 @@ fun AddSubscriptionScreen(
                     Text("Delete Subscription")
                 }
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = renewalDate,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val today = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                        set(java.util.Calendar.MINUTE, 0)
+                        set(java.util.Calendar.SECOND, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    return utcTimeMillis >= today
+                }
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { renewalDate = it }
+                    showDatePicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = datePickerState)
         }
     }
 

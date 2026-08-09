@@ -2,15 +2,17 @@ package com.szil.submonitor.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.szil.submonitor.data.repository.SubscriptionRepository
 import com.szil.submonitor.data.repository.WageRepository
 
 class SettingsViewModelFactory(
-    private val wageRepository: WageRepository
+    private val wageRepository: WageRepository,
+    private val subscriptionRepository: SubscriptionRepository
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(SettingsViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return SettingsViewModel(wageRepository) as T
+            return SettingsViewModel(wageRepository, subscriptionRepository) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }

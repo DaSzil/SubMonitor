@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
@@ -32,6 +34,8 @@ import com.szil.submonitor.domain.model.hourlyWageToMonthlySalary
 import com.szil.submonitor.domain.model.monthlySalaryToHourlyWage
 
 enum class WageInputMode { HOURLY, ANNUAL_SALARY, MONTHLY_SALARY }
+
+private val decimalRegex = Regex("^\\d*\\.?\\d{0,2}$")
 
 @Composable
 fun SettingsScreen(
@@ -44,63 +48,63 @@ fun SettingsScreen(
     val currentSalaryInput by viewModel.lastSalaryInput.collectAsState()
     val currentHoursPerWeek by viewModel.lastHoursPerWeek.collectAsState()
 
+    // The single source of truth. Always exact — updated on every keystroke,
+    // never re-derived from a rounded display string.
+    var hourlyWage by remember { mutableStateOf(0.0) }
+    var hoursPerWeek by remember { mutableStateOf(40.0) }
+
     var mode by remember { mutableStateOf(WageInputMode.HOURLY) }
-    var hourlyText by remember { mutableStateOf("") }
-    var salaryText by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
     var hoursPerWeekText by remember { mutableStateOf("40") }
     var wageCurrency by remember { mutableStateOf(currentWageCurrency) }
     var currencyExpanded by remember { mutableStateOf(false) }
-    var previousMode by remember { mutableStateOf(WageInputMode.HOURLY) }
-    var userEditedFields by remember { mutableStateOf(false) }
+    var pendingReset by remember { mutableStateOf(false) }
+    var initialized by remember { mutableStateOf(false) }
 
-    LaunchedEffect(currentWage) {
-        if (hourlyText.isEmpty() && currentWage > 0) hourlyText = currentWage.toString()
-    }
-    LaunchedEffect(currentWageCurrency) {
-        wageCurrency = currentWageCurrency
-    }
-    LaunchedEffect(mode) {
-        val hours = hoursPerWeekText.toDoubleOrNull()?.takeIf { it > 0 } ?: 40.0
-
-        if (previousMode == WageInputMode.HOURLY && mode != WageInputMode.HOURLY) {
-            hourlyText.toDoubleOrNull()?.let { hourly ->
-                salaryText = if (mode == WageInputMode.ANNUAL_SALARY)
-                    hourlyWageToAnnualSalary(hourly, hours).toString()
-                else
-                    hourlyWageToMonthlySalary(hourly, hours).toString()
-            }
-        } else if (previousMode != WageInputMode.HOURLY && mode == WageInputMode.HOURLY) {
-            salaryText.toDoubleOrNull()?.let { salary ->
-                hourlyText = if (previousMode == WageInputMode.ANNUAL_SALARY)
-                    annualSalaryToHourlyWage(salary, hours).toString()
-                else
-                    monthlySalaryToHourlyWage(salary, hours).toString()
-            }
-        } else if (previousMode != mode) {
-            salaryText.toDoubleOrNull()?.let { salary ->
-                val hourly = if (previousMode == WageInputMode.ANNUAL_SALARY)
-                    annualSalaryToHourlyWage(salary, hours)
-                else
-                    monthlySalaryToHourlyWage(salary, hours)
-                salaryText = if (mode == WageInputMode.ANNUAL_SALARY)
-                    hourlyWageToAnnualSalary(hourly, hours).toString()
-                else
-                    hourlyWageToMonthlySalary(hourly, hours).toString()
-            }
-        }
-        previousMode = mode
-    }
-
+    // Load saved data exactly once, when it actually arrives from DataStore
     LaunchedEffect(currentWage, currentMode, currentSalaryInput, currentHoursPerWeek, currentWageCurrency) {
-        if (!userEditedFields) {
+        if (!initialized && (currentWage > 0 || currentSalaryInput > 0)) {
             mode = try { WageInputMode.valueOf(currentMode) } catch (e: Exception) { WageInputMode.HOURLY }
             wageCurrency = currentWageCurrency
-            if (mode == WageInputMode.HOURLY && currentWage > 0) {
-                hourlyText = currentWage.toString()
-            } else if (mode != WageInputMode.HOURLY && currentSalaryInput > 0) {
-                salaryText = currentSalaryInput.toString()
-                hoursPerWeekText = currentHoursPerWeek.toString()
+            hoursPerWeek = currentHoursPerWeek.takeIf { it > 0 } ?: 40.0
+            hoursPerWeekText = hoursPerWeek.toString()
+
+            hourlyWage = when (mode) {
+                WageInputMode.HOURLY -> currentWage
+                WageInputMode.ANNUAL_SALARY -> annualSalaryToHourlyWage(currentSalaryInput, hoursPerWeek)
+                WageInputMode.MONTHLY_SALARY -> monthlySalaryToHourlyWage(currentSalaryInput, hoursPerWeek)
             }
+
+            amountText = when (mode) {
+                WageInputMode.HOURLY -> String.format("%.2f", hourlyWage)
+                WageInputMode.ANNUAL_SALARY -> String.format("%.2f", currentSalaryInput)
+                WageInputMode.MONTHLY_SALARY -> String.format("%.2f", currentSalaryInput)
+            }
+            initialized = true
+        }
+    }
+
+    // Whenever the mode changes, format a fresh display string from the
+    // always-precise hourlyWage. One conversion. Never chained.
+    fun switchMode(newMode: WageInputMode) {
+        amountText = when (newMode) {
+            WageInputMode.HOURLY -> String.format("%.2f", hourlyWage)
+            WageInputMode.ANNUAL_SALARY -> String.format("%.2f", hourlyWageToAnnualSalary(hourlyWage, hoursPerWeek))
+            WageInputMode.MONTHLY_SALARY -> String.format("%.2f", hourlyWageToMonthlySalary(hourlyWage, hoursPerWeek))
+        }
+        mode = newMode
+    }
+
+    // Whenever the user types, update the canonical hourlyWage immediately
+    // from the raw parsed input — never from a rounded display string.
+    fun onAmountChanged(input: String) {
+        if (!input.matches(decimalRegex)) return
+        amountText = input
+        val parsed = input.toDoubleOrNull() ?: return
+        hourlyWage = when (mode) {
+            WageInputMode.HOURLY -> parsed
+            WageInputMode.ANNUAL_SALARY -> annualSalaryToHourlyWage(parsed, hoursPerWeek)
+            WageInputMode.MONTHLY_SALARY -> monthlySalaryToHourlyWage(parsed, hoursPerWeek)
         }
     }
 
@@ -114,59 +118,45 @@ fun SettingsScreen(
         Text(text = "How are you paid?", modifier = Modifier.padding(top = 16.dp))
 
         Row {
-            RadioButton(selected = mode == WageInputMode.HOURLY,
-                        onClick = { mode = WageInputMode.HOURLY
-                                    userEditedFields = true
-                        })
+            RadioButton(selected = mode == WageInputMode.HOURLY, onClick = { switchMode(WageInputMode.HOURLY) })
             Text(text = "Hourly", modifier = Modifier.padding(top = 12.dp))
         }
         Row {
-            RadioButton(selected = mode == WageInputMode.MONTHLY_SALARY,
-                        onClick = { mode = WageInputMode.MONTHLY_SALARY
-                                    userEditedFields = true
-                        })
+            RadioButton(selected = mode == WageInputMode.MONTHLY_SALARY, onClick = { switchMode(WageInputMode.MONTHLY_SALARY) })
             Text(text = "Monthly salary", modifier = Modifier.padding(top = 12.dp))
         }
         Row {
-            RadioButton(selected = mode == WageInputMode.ANNUAL_SALARY,
-                        onClick = { mode = WageInputMode.ANNUAL_SALARY
-                                    userEditedFields = true
-                        })
+            RadioButton(selected = mode == WageInputMode.ANNUAL_SALARY, onClick = { switchMode(WageInputMode.ANNUAL_SALARY) })
             Text(text = "Annual salary", modifier = Modifier.padding(top = 12.dp))
         }
 
-        when (mode) {
-            WageInputMode.HOURLY -> {
-                TextField(
-                    value = hourlyText,
-                    onValueChange = { hourlyText = it;
-                                      userEditedFields = true
-                                    },
-                    label = { Text("Hourly wage") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.padding(top = 16.dp)
+        TextField(
+            value = amountText,
+            onValueChange = ::onAmountChanged,
+            label = {
+                Text(
+                    when (mode) {
+                        WageInputMode.HOURLY -> "Hourly wage"
+                        WageInputMode.ANNUAL_SALARY -> "Annual salary"
+                        WageInputMode.MONTHLY_SALARY -> "Monthly salary"
+                    }
                 )
-            }
-            WageInputMode.ANNUAL_SALARY, WageInputMode.MONTHLY_SALARY -> {
-                TextField(
-                    value = salaryText,
-                    onValueChange = { salaryText = it;
-                                      userEditedFields = true
-                                    },
-                    label = { Text(if (mode == WageInputMode.ANNUAL_SALARY) "Annual salary" else "Monthly salary") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.padding(top = 16.dp)
-                )
-                TextField(
-                    value = hoursPerWeekText,
-                    onValueChange = { hoursPerWeekText = it;
-                                      userEditedFields = true
-                                    },
-                    label = { Text("Hours worked per week") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.padding(top = 16.dp)
+        )
+
+        if (mode != WageInputMode.HOURLY) {
+            TextField(
+                value = hoursPerWeekText,
+                onValueChange = { input ->
+                    hoursPerWeekText = input
+                    input.toDoubleOrNull()?.takeIf { it > 0 }?.let { hoursPerWeek = it }
+                },
+                label = { Text("Hours worked per week") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.padding(top = 8.dp)
+            )
         }
 
         Text(text = "Your salary currency", modifier = Modifier.padding(top = 16.dp))
@@ -193,7 +183,6 @@ fun SettingsScreen(
                         onClick = {
                             wageCurrency = option
                             currencyExpanded = false
-                            userEditedFields = true
                         }
                     )
                 }
@@ -202,23 +191,11 @@ fun SettingsScreen(
 
         Button(
             onClick = {
-                val computedWage: Double? = when (mode) {
-                    WageInputMode.HOURLY -> hourlyText.toDoubleOrNull()
-                    WageInputMode.ANNUAL_SALARY -> {
-                        val s = salaryText.toDoubleOrNull(); val h = hoursPerWeekText.toDoubleOrNull()
-                        if (s != null && s > 0 && h != null && h > 0) annualSalaryToHourlyWage(s, h) else null
-                    }
-                    WageInputMode.MONTHLY_SALARY -> {
-                        val s = salaryText.toDoubleOrNull(); val h = hoursPerWeekText.toDoubleOrNull()
-                        if (s != null && s > 0 && h != null && h > 0) monthlySalaryToHourlyWage(s, h) else null
-                    }
-                }
-                if (computedWage != null && computedWage > 0) {
-                    viewModel.setHourlyWage(computedWage)
+                if (hourlyWage > 0) {
+                    viewModel.setHourlyWage(hourlyWage)
                     viewModel.setWageCurrency(wageCurrency)
-                    val salaryValue = salaryText.toDoubleOrNull() ?: 0.0
-                    val hoursValue = hoursPerWeekText.toDoubleOrNull() ?: 40.0
-                    viewModel.setWageInputDetails(mode.name, salaryValue, hoursValue)
+                    val salaryValue = amountText.toDoubleOrNull() ?: 0.0
+                    viewModel.setWageInputDetails(mode.name, salaryValue, hoursPerWeek)
                     onNavigateBack()
                 }
             },
@@ -226,5 +203,30 @@ fun SettingsScreen(
         ) {
             Text("Save")
         }
+
+        TextButton(
+            onClick = { pendingReset = true },
+            modifier = Modifier.padding(top = 24.dp)
+        ) {
+            Text("Reset all data", color = MaterialTheme.colorScheme.error)
+        }
+    }
+
+    if (pendingReset) {
+        AlertDialog(
+            onDismissRequest = { pendingReset = false },
+            title = { Text("Reset all data?") },
+            text = { Text("This will permanently delete all subscriptions and wage settings. This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.resetAllData()
+                    pendingReset = false
+                    onNavigateBack()
+                }) { Text("Reset", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReset = false }) { Text("Cancel") }
+            }
+        )
     }
 }

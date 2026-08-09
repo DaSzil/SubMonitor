@@ -16,7 +16,8 @@ class AddSubscriptionViewModel(
         cost: Double,
         currency: String,
         billingCycle: BillingCycle,
-        category: String?
+        category: String?,
+        nextRenewalDate: Long
     ) {
         viewModelScope.launch {
             repository.addSubscription(
@@ -38,7 +39,8 @@ class AddSubscriptionViewModel(
         cost: Double,
         currency: String,
         billingCycle: BillingCycle,
-        category: String?
+        category: String?,
+        nextRenewalDate: Long
     ) {
         viewModelScope.launch {
             repository.updateSubscription(
@@ -47,7 +49,8 @@ class AddSubscriptionViewModel(
                     cost = cost,
                     currency = currency,
                     billingCycle = billingCycle,
-                    category = category
+                    category = category,
+                    nextRenewalDate = nextRenewalDate
                 )
             )
         }

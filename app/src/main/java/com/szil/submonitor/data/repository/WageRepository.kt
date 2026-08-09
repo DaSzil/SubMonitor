@@ -33,6 +33,10 @@ class WageRepository(private val context: Context) {
         context.dataStore.edit { it[WAGE_CURRENCY_KEY] = currency }
     }
 
+    suspend fun resetAll(){
+        context.dataStore.edit {it.clear()}
+    }
+
     suspend fun setWageInputDetails(mode: String, salaryInput: Double, hoursPerWeek: Double){
         context.dataStore.edit{
             it[WAGE_INPUT_MODE_KEY] = mode
