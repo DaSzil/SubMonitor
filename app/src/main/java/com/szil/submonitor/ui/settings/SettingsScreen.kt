@@ -36,7 +36,7 @@ enum class WageInputMode { HOURLY, ANNUAL_SALARY, MONTHLY_SALARY }
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onDone: () -> Unit
+    onNavigateBack: () -> Unit
 ) {
     val currentWage by viewModel.hourlyWage.collectAsState()
     val currentWageCurrency by viewModel.wageCurrency.collectAsState()
@@ -51,6 +51,7 @@ fun SettingsScreen(
     var wageCurrency by remember { mutableStateOf(currentWageCurrency) }
     var currencyExpanded by remember { mutableStateOf(false) }
     var previousMode by remember { mutableStateOf(WageInputMode.HOURLY) }
+    var userEditedFields by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentWage) {
         if (hourlyText.isEmpty() && currentWage > 0) hourlyText = currentWage.toString()
@@ -87,8 +88,20 @@ fun SettingsScreen(
                     hourlyWageToMonthlySalary(hourly, hours).toString()
             }
         }
-
         previousMode = mode
+    }
+
+    LaunchedEffect(currentWage, currentMode, currentSalaryInput, currentHoursPerWeek, currentWageCurrency) {
+        if (!userEditedFields) {
+            mode = try { WageInputMode.valueOf(currentMode) } catch (e: Exception) { WageInputMode.HOURLY }
+            wageCurrency = currentWageCurrency
+            if (mode == WageInputMode.HOURLY && currentWage > 0) {
+                hourlyText = currentWage.toString()
+            } else if (mode != WageInputMode.HOURLY && currentSalaryInput > 0) {
+                salaryText = currentSalaryInput.toString()
+                hoursPerWeekText = currentHoursPerWeek.toString()
+            }
+        }
     }
 
     Column(
@@ -101,15 +114,24 @@ fun SettingsScreen(
         Text(text = "How are you paid?", modifier = Modifier.padding(top = 16.dp))
 
         Row {
-            RadioButton(selected = mode == WageInputMode.HOURLY, onClick = { mode = WageInputMode.HOURLY })
+            RadioButton(selected = mode == WageInputMode.HOURLY,
+                        onClick = { mode = WageInputMode.HOURLY
+                                    userEditedFields = true
+                        })
             Text(text = "Hourly", modifier = Modifier.padding(top = 12.dp))
         }
         Row {
-            RadioButton(selected = mode == WageInputMode.MONTHLY_SALARY, onClick = { mode = WageInputMode.MONTHLY_SALARY })
+            RadioButton(selected = mode == WageInputMode.MONTHLY_SALARY,
+                        onClick = { mode = WageInputMode.MONTHLY_SALARY
+                                    userEditedFields = true
+                        })
             Text(text = "Monthly salary", modifier = Modifier.padding(top = 12.dp))
         }
         Row {
-            RadioButton(selected = mode == WageInputMode.ANNUAL_SALARY, onClick = { mode = WageInputMode.ANNUAL_SALARY })
+            RadioButton(selected = mode == WageInputMode.ANNUAL_SALARY,
+                        onClick = { mode = WageInputMode.ANNUAL_SALARY
+                                    userEditedFields = true
+                        })
             Text(text = "Annual salary", modifier = Modifier.padding(top = 12.dp))
         }
 
@@ -117,7 +139,9 @@ fun SettingsScreen(
             WageInputMode.HOURLY -> {
                 TextField(
                     value = hourlyText,
-                    onValueChange = { hourlyText = it },
+                    onValueChange = { hourlyText = it;
+                                      userEditedFields = true
+                                    },
                     label = { Text("Hourly wage") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.padding(top = 16.dp)
@@ -126,14 +150,18 @@ fun SettingsScreen(
             WageInputMode.ANNUAL_SALARY, WageInputMode.MONTHLY_SALARY -> {
                 TextField(
                     value = salaryText,
-                    onValueChange = { salaryText = it },
+                    onValueChange = { salaryText = it;
+                                      userEditedFields = true
+                                    },
                     label = { Text(if (mode == WageInputMode.ANNUAL_SALARY) "Annual salary" else "Monthly salary") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.padding(top = 16.dp)
                 )
                 TextField(
                     value = hoursPerWeekText,
-                    onValueChange = { hoursPerWeekText = it },
+                    onValueChange = { hoursPerWeekText = it;
+                                      userEditedFields = true
+                                    },
                     label = { Text("Hours worked per week") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.padding(top = 8.dp)
@@ -165,6 +193,7 @@ fun SettingsScreen(
                         onClick = {
                             wageCurrency = option
                             currencyExpanded = false
+                            userEditedFields = true
                         }
                     )
                 }
@@ -190,7 +219,7 @@ fun SettingsScreen(
                     val salaryValue = salaryText.toDoubleOrNull() ?: 0.0
                     val hoursValue = hoursPerWeekText.toDoubleOrNull() ?: 40.0
                     viewModel.setWageInputDetails(mode.name, salaryValue, hoursValue)
-                    onDone()
+                    onNavigateBack()
                 }
             },
             modifier = Modifier.padding(top = 16.dp)

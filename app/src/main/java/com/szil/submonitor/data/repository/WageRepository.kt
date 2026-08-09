@@ -18,32 +18,19 @@ private val LAST_HOURS_PER_WEEK_KEY = doublePreferencesKey("last_hours_per_week"
 
 class WageRepository(private val context: Context) {
 
-    val hourlyWage: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[HOURLY_WAGE_KEY] ?: 0.0
-    }
 
-    val wageCurrency: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[WAGE_CURRENCY_KEY] ?: SUPPORTED_CURRENCIES.first()
-    }
-
-    val wageInputMode: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[WAGE_INPUT_MODE_KEY] ?: "HOURLY"
-    }
-
-    val lastSalaryInput: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[LAST_SALARY_INPUT_KEY] ?: 0.0
-    }
-
-    val lastHoursPerWeek: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[LAST_HOURS_PER_WEEK_KEY] ?: 40.0
-    }
+    val hourlyWage: Flow<Double> = context.dataStore.data.map { it[HOURLY_WAGE_KEY] ?: 0.0 }
+    val wageCurrency: Flow<String> = context.dataStore.data.map { it[WAGE_CURRENCY_KEY] ?: SUPPORTED_CURRENCIES.first() }
+    val wageInputMode: Flow<String> = context.dataStore.data.map { it[WAGE_INPUT_MODE_KEY] ?: "HOURLY" }
+    val lastSalaryInput: Flow<Double> = context.dataStore.data.map { it[LAST_SALARY_INPUT_KEY] ?: 0.0 }
+    val lastHoursPerWeek: Flow<Double> = context.dataStore.data.map { it[LAST_HOURS_PER_WEEK_KEY] ?: 40.0 }
 
     suspend fun setHourlyWage(wage: Double) {
-        context.dataStore.edit { prefs -> prefs[HOURLY_WAGE_KEY] = wage }
+        context.dataStore.edit { it[HOURLY_WAGE_KEY] = wage  }
     }
 
     suspend fun setWageCurrency(currency: String) {
-        context.dataStore.edit { prefs -> prefs[WAGE_CURRENCY_KEY] = currency }
+        context.dataStore.edit { it[WAGE_CURRENCY_KEY] = currency }
     }
 
     suspend fun setWageInputDetails(mode: String, salaryInput: Double, hoursPerWeek: Double){

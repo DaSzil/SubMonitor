@@ -1,28 +1,25 @@
 package com.szil.submonitor
 
-
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.activity.compose.BackHandler
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.TextButton
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.szil.submonitor.domain.model.Subscription
 import com.szil.submonitor.ui.addsubscription.AddSubscriptionScreen
@@ -37,103 +34,102 @@ import com.szil.submonitor.ui.settings.SettingsViewModelFactory
 import com.szil.submonitor.ui.theme.SubMonitorTheme
 
 sealed class Screen {
-    object Dashboard : Screen()
-    object Settings : Screen()
+    data object Dashboard : Screen()
+    data object Settings : Screen()
     data class EditSubscription(val subscription: Subscription?) : Screen()
 }
 
 class MainActivity : ComponentActivity() {
-    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val app = application as SubMonitorApplication
-        val dashboardFactory =
-            DashboardViewModelFactory(
-                app.subscriptionRepository,
-                app.wageRepository,
-                app.exchangeRateRepository
-            )
+        val dashboardFactory = DashboardViewModelFactory(
+            app.subscriptionRepository,
+            app.wageRepository,
+            app.exchangeRateRepository
+        )
         val addFactory = AddSubscriptionViewModelFactory(app.subscriptionRepository)
         val settingsFactory = SettingsViewModelFactory(app.wageRepository)
 
         setContent {
             SubMonitorTheme {
-                var currentScreen by remember { mutableStateOf<Screen>(Screen.Dashboard) }
-                var showExitConfirmation by remember { mutableStateOf(false) }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    var currentScreen by remember { mutableStateOf<Screen>(Screen.Dashboard) }
 
-                BackHandler(enabled = currentScreen != Screen.Dashboard) {
-                    currentScreen = Screen.Dashboard
-                }
+                    val dashboardViewModel: DashboardViewModel = viewModel(factory = dashboardFactory)
+                    val addViewModel: AddSubscriptionViewModel = viewModel(factory = addFactory)
+                    val settingsViewModel: SettingsViewModel = viewModel(factory = settingsFactory)
 
-                BackHandler(enabled = currentScreen == Screen.Dashboard) {
-                    showExitConfirmation = true
-                }
-
-                val dashboardViewModel: DashboardViewModel = viewModel(factory = dashboardFactory)
-                val addViewModel: AddSubscriptionViewModel = viewModel(factory = addFactory)
-                val settingsViewModel: SettingsViewModel = viewModel(factory = settingsFactory)
-
-                Crossfade(targetState = currentScreen, label = "screen_transition") { screen ->
-                    when (screen) {
-                        is Screen.Dashboard -> {
-                            val uiState by dashboardViewModel.uiState.collectAsState()
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    DashboardScreen(
-                                        uiState = uiState,
-                                        onSubscriptionClick = { sub -> currentScreen = Screen.EditSubscription(sub) },
-                                        onSettingsClick = { currentScreen = Screen.Settings },
-                                        onDeleteSelected = { subs -> dashboardViewModel.deleteSelected(subs) },
-                                        onDeleteAll = { dashboardViewModel.deleteAll() }
-                                    )
-                                }
-                                Button(
-                                    onClick = { currentScreen = Screen.EditSubscription(null) },
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp)
-                                ) {
-                                    Text("Add Subscription")
-                                }
-                            }
-                        }
-
-                        is Screen.EditSubscription -> {
-                            AddSubscriptionScreen(
-                                viewModel = addViewModel,
-                                existingSubscription = screen.subscription,
-                                onDone = { currentScreen = Screen.Dashboard }
-                            )
-                        }
-
-                        is Screen.Settings -> {
-                            SettingsScreen(
-                                viewModel = settingsViewModel,
-                                onDone = { currentScreen = Screen.Dashboard }
-                            )
-                        }
-                    }
-                }
-
-                if (showExitConfirmation) {
-                    AlertDialog(
-                        onDismissRequest = {
-                            showExitConfirmation = false
-                        },
-                        title = {
-                            Text("Exit App?")
-                        },
-                        text = {
-                            Text("Are you sure you wish to exit?")
-                        },
-                        confirmButton = @androidx.compose.runtime.Composable {
-                            TextButton(onClick = { finish() }) { Text("Exit") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showExitConfirmation = false}) { Text("Cancel")}
-                        }
+                    NavigationHost(
+                        currentScreen = currentScreen,
+                        onNavigate = { currentScreen = it },
+                        dashboardViewModel = dashboardViewModel,
+                        addViewModel = addViewModel,
+                        settingsViewModel = settingsViewModel
                     )
                 }
+            }
+        }
+    }
+}
 
+@Composable
+private fun NavigationHost(
+    currentScreen: Screen,
+    onNavigate: (Screen) -> Unit,
+    dashboardViewModel: DashboardViewModel,
+    addViewModel: AddSubscriptionViewModel,
+    settingsViewModel: SettingsViewModel
+) {
+    AnimatedContent(
+        targetState = currentScreen,
+        transitionSpec = {
+            val direction = when {
+                initialState is Screen.Dashboard -> 1
+                targetState is Screen.Dashboard -> -1
+                else -> 1
+            }
+            (slideInHorizontally(
+                animationSpec = tween(300),
+                initialOffsetX = { fullWidth -> direction * fullWidth }
+            ) + fadeIn(animationSpec = tween(300))) togetherWith
+                    (slideOutHorizontally(
+                        animationSpec = tween(300),
+                        targetOffsetX = { fullWidth -> -direction * fullWidth }
+                    ) + fadeOut(animationSpec = tween(300)))
+        },
+        label = "screen_transition"
+    ) { screen ->
+        when (screen) {
+            is Screen.Dashboard -> {
+                val uiState by dashboardViewModel.uiState.collectAsState()
+                DashboardScreen(
+                    uiState = uiState,
+                    onSubscriptionClick = { sub -> onNavigate(Screen.EditSubscription(sub)) },
+                    onSettingsClick = { onNavigate(Screen.Settings) },
+                    onDeleteSelected = { subs -> dashboardViewModel.deleteSelected(subs) },
+                    onDeleteAll = { dashboardViewModel.deleteAll() },
+                    onAddClick = { onNavigate(Screen.EditSubscription(null)) }
+                )
+            }
+
+            is Screen.EditSubscription -> {
+                AddSubscriptionScreen(
+                    viewModel = addViewModel,
+                    existingSubscription = screen.subscription,
+                    onNavigateBack = { onNavigate(Screen.Dashboard) }
+                )
+            }
+
+            is Screen.Settings -> {
+                SettingsScreen(
+                    viewModel = settingsViewModel,
+                    onNavigateBack = { onNavigate(Screen.Dashboard) }
+                )
             }
         }
     }

@@ -15,8 +15,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class CategoryGroup(
+    val category: String,
+    val subscriptions: List<Subscription>,
+    val subtotalInWageCurrency: Double
+)
+
 data class DashboardUiState(
     val subscriptions: List<Subscription> = emptyList(),
+    val groupedByCategory: List<CategoryGroup> = emptyList(),
     val totalMonthlyCost: Double = 0.0,
     val hourlyWage: Double = 0.0,
     val wageCurrency: String = "RON",
@@ -60,6 +67,18 @@ class DashboardViewModel(
                 0.0
             }
         }
+
+        val grouped = subscriptions
+            .groupBy { it.category ?: "Uncategorized" }
+            .map { (category, subs) ->
+                val subtotal = subs.sumOf { sub ->
+                    val monthly = sub.monthlyCost()
+                    if (sub.currency == wageCurrency) monthly
+                    else exchangeRateRepository.convert(monthly, sub.currency) ?: 0.0
+                }
+                CategoryGroup(category = category, subscriptions = subs, subtotalInWageCurrency = subtotal)
+            }
+            .sortedByDescending { it.subtotalInWageCurrency }
 
         DashboardUiState(
             subscriptions = subscriptions,
