@@ -97,7 +97,7 @@ fun AddSubscriptionScreen(
         }
         val cost = costText.toDoubleOrNull()
         if (cost == null || cost <= 0) {
-            costError = "Enter a valid positive amount"
+            costError = "Enter a valid amount"
             valid = false
         } else {
             costError = null
@@ -130,11 +130,6 @@ fun AddSubscriptionScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back"
                         )
-                    }
-                },
-                actions = {
-                    TextButton(onClick = { save() }) {
-                        Text("Save")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -255,7 +250,6 @@ fun AddSubscriptionScreen(
                         value = category,
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("Category") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Box(
@@ -340,6 +334,15 @@ fun AddSubscriptionScreen(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            Button(
+                onClick = {
+                   save()
+                },
+                modifier = Modifier.padding(top = 16.dp)
+            ) {
+                Text("Save")
+            }
 
             if (isEditing) {
                 Button(

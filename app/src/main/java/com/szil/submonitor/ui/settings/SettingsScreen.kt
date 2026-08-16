@@ -13,6 +13,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,8 +49,6 @@ fun SettingsScreen(
     val currentSalaryInput by viewModel.lastSalaryInput.collectAsState()
     val currentHoursPerWeek by viewModel.lastHoursPerWeek.collectAsState()
 
-    // The single source of truth. Always exact — updated on every keystroke,
-    // never re-derived from a rounded display string.
     var hourlyWage by remember { mutableStateOf(0.0) }
     var hoursPerWeek by remember { mutableStateOf(40.0) }
 
@@ -61,7 +60,6 @@ fun SettingsScreen(
     var pendingReset by remember { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
 
-    // Load saved data exactly once, when it actually arrives from DataStore
     LaunchedEffect(currentWage, currentMode, currentSalaryInput, currentHoursPerWeek, currentWageCurrency) {
         if (!initialized && (currentWage > 0 || currentSalaryInput > 0)) {
             mode = try { WageInputMode.valueOf(currentMode) } catch (e: Exception) { WageInputMode.HOURLY }
@@ -84,9 +82,7 @@ fun SettingsScreen(
         }
     }
 
-    // Whenever the mode changes, format a fresh display string from the
-    // always-precise hourlyWage. One conversion. Never chained.
-    fun switchMode(newMode: WageInputMode) {
+     fun switchMode(newMode: WageInputMode) {
         amountText = when (newMode) {
             WageInputMode.HOURLY -> String.format("%.2f", hourlyWage)
             WageInputMode.ANNUAL_SALARY -> String.format("%.2f", hourlyWageToAnnualSalary(hourlyWage, hoursPerWeek))
@@ -95,9 +91,7 @@ fun SettingsScreen(
         mode = newMode
     }
 
-    // Whenever the user types, update the canonical hourlyWage immediately
-    // from the raw parsed input — never from a rounded display string.
-    fun onAmountChanged(input: String) {
+      fun onAmountChanged(input: String) {
         if (!input.matches(decimalRegex)) return
         amountText = input
         val parsed = input.toDoubleOrNull() ?: return
@@ -115,7 +109,7 @@ fun SettingsScreen(
     ) {
         Text(text = "Settings", style = MaterialTheme.typography.headlineSmall)
 
-        Text(text = "How are you paid?", modifier = Modifier.padding(top = 16.dp))
+        Text(text = "What type of payment are you offered?", modifier = Modifier.padding(top = 16.dp))
 
         Row {
             RadioButton(selected = mode == WageInputMode.HOURLY, onClick = { switchMode(WageInputMode.HOURLY) })
@@ -147,7 +141,7 @@ fun SettingsScreen(
         )
 
         if (mode != WageInputMode.HOURLY) {
-            TextField(
+            OutlinedTextField(
                 value = hoursPerWeekText,
                 onValueChange = { input ->
                     hoursPerWeekText = input
@@ -159,9 +153,9 @@ fun SettingsScreen(
             )
         }
 
-        Text(text = "Your salary currency", modifier = Modifier.padding(top = 16.dp))
+        Text(text = "Your Used Currency", modifier = Modifier.padding(top = 16.dp))
         Box(modifier = Modifier.padding(top = 4.dp)) {
-            TextField(
+            OutlinedTextField(
                 value = wageCurrency,
                 onValueChange = {},
                 readOnly = true,

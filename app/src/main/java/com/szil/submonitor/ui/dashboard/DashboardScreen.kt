@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,8 +24,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -43,7 +46,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
@@ -79,8 +81,12 @@ fun DashboardScreen(
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+
     var pendingDeleteAll by remember { mutableStateOf(false) }
     var pendingDeleteSelected by remember { mutableStateOf(false) }
+    var pendingDeleteCategory by remember { mutableStateOf<CategoryGroup?>(null) }
+
+    var collapsedCategories by remember { mutableStateOf(setOf<String>()) }
 
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(snackbarMessage) {
@@ -145,19 +151,6 @@ fun DashboardScreen(
                 )
             )
         },
-        floatingActionButton = {
-            AnimatedVisibility(
-                visible = !selectionMode,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                ExtendedFloatingActionButton(
-                    onClick = onAddClick,
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("Add") }
-                )
-            }
-        },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         LazyColumn(
@@ -197,32 +190,81 @@ fun DashboardScreen(
                     )
                 }
             } else {
-                items(
-                    items = uiState.subscriptions,
-                    key = { it.id }
-                ) { subscription ->
-                    SubscriptionItem(
-                        subscription = subscription,
-                        isSelected = subscription.id in selectedIds,
-                        selectionMode = selectionMode,
-                        onClick = {
-                            if (selectionMode) {
-                                selectedIds = if (subscription.id in selectedIds) {
-                                    selectedIds - subscription.id
-                                } else {
-                                    selectedIds + subscription.id
-                                }
-                                if (selectedIds.isEmpty()) selectionMode = false
-                            } else {
-                                onSubscriptionClick(subscription)
+                uiState.groupedByCategory.forEach { group ->
+                    val isCollapsed = group.category in collapsedCategories
+
+                    item(key = "header_${group.category}") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 2.dp)
+                                .combinedClickable(
+                                    onClick = {
+                                        collapsedCategories = if (isCollapsed) {
+                                            collapsedCategories - group.category
+                                        } else {
+                                            collapsedCategories + group.category
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectionMode = true
+                                        selectedIds = selectedIds + group.subscriptions.map { it.id }
+                                    }
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (isCollapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (isCollapsed) "Expand" else "Collapse",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = group.category,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        },
-                        onLongClick = {
-                            selectionMode = true
-                            selectedIds = selectedIds + subscription.id
-                        },
-                        modifier = Modifier.animateItem()
-                    )
+                            Text(
+                                text = "${String.format("%.2f", group.subtotalInWageCurrency)} ${uiState.wageCurrency}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (!isCollapsed) {
+                        items(
+                            items = group.subscriptions,
+                            key = { it.id }
+                        ) { subscription ->
+                            SubscriptionItem(
+                                subscription = subscription,
+                                isSelected = subscription.id in selectedIds,
+                                selectionMode = selectionMode,
+                                onClick = {
+                                    if (selectionMode) {
+                                        selectedIds = if (subscription.id in selectedIds) {
+                                            selectedIds - subscription.id
+                                        } else {
+                                            selectedIds + subscription.id
+                                        }
+                                        if (selectedIds.isEmpty()) selectionMode = false
+                                    } else {
+                                        onSubscriptionClick(subscription)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectionMode = true
+                                    selectedIds = selectedIds + subscription.id
+                                },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -232,12 +274,24 @@ fun DashboardScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteSelected = false },
             title = { Text("Delete subscriptions?") },
-            text = { Text("This will permanently delete ${selectedIds.size} subscription(s).") },
+            text = {
+                if(selectedIds.size > 1){
+                    Text("This will permanently delete ${selectedIds.size} subscriptions.")
+                }
+                else{
+                    Text("This will permanently delete ${selectedIds.size} subscription.")
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     val toDelete = uiState.subscriptions.filter { it.id in selectedIds }
+                    if(toDelete.size > 1){
+                        snackbarMessage = "Deleted ${toDelete.size} subscriptions."
+                    }
+                    else{
+                        snackbarMessage = "Deleted ${toDelete.size} subscription."
+                    }
                     onDeleteSelected(toDelete)
-                    snackbarMessage = "Deleted ${toDelete.size} subscription(s)"
                     selectedIds = emptySet()
                     selectionMode = false
                     pendingDeleteSelected = false

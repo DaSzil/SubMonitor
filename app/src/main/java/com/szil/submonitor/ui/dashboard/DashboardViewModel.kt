@@ -96,6 +96,7 @@ class DashboardViewModel(
         DashboardUiState(
             subscriptions = subscriptions,
             totalMonthlyCost = totalInWageCurrency,
+            groupedByCategory = grouped,
             hourlyWage = wage,
             wageCurrency = wageCurrency,
             hoursWorkedPerMonth = if (wage > 0) totalInWageCurrency.toHoursWorked(wage) else 0.0,

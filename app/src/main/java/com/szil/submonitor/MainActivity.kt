@@ -22,7 +22,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,20 +30,18 @@ import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.szil.submonitor.domain.model.Subscription
+import com.szil.submonitor.ui.MainScreen
 import com.szil.submonitor.ui.addsubscription.AddSubscriptionScreen
 import com.szil.submonitor.ui.addsubscription.AddSubscriptionViewModel
 import com.szil.submonitor.ui.addsubscription.AddSubscriptionViewModelFactory
-import com.szil.submonitor.ui.dashboard.DashboardScreen
 import com.szil.submonitor.ui.dashboard.DashboardViewModel
 import com.szil.submonitor.ui.dashboard.DashboardViewModelFactory
-import com.szil.submonitor.ui.settings.SettingsScreen
 import com.szil.submonitor.ui.settings.SettingsViewModel
 import com.szil.submonitor.ui.settings.SettingsViewModelFactory
 import com.szil.submonitor.ui.theme.SubMonitorTheme
 
 sealed class Screen {
-    data object Dashboard : Screen()
-    data object Settings : Screen()
+    data object Main : Screen()
     data class EditSubscription(val subscription: Subscription?) : Screen()
 }
 
@@ -52,7 +49,7 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {  }
+    ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,14 +77,14 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    var currentScreen by remember { mutableStateOf<Screen>(Screen.Dashboard) }
+                    var currentScreen by remember { mutableStateOf<Screen>(Screen.Main) }
                     var showExitConfirmation by remember { mutableStateOf(false) }
 
-                    BackHandler(enabled = currentScreen != Screen.Dashboard) {
-                        currentScreen = Screen.Dashboard
+                    BackHandler(enabled = currentScreen != Screen.Main) {
+                        currentScreen = Screen.Main
                     }
 
-                    BackHandler(enabled = currentScreen == Screen.Dashboard) {
+                    BackHandler(enabled = currentScreen == Screen.Main) {
                         showExitConfirmation = true
                     }
 
@@ -134,8 +131,8 @@ private fun NavigationHost(
         targetState = currentScreen,
         transitionSpec = {
             val direction = when {
-                initialState is Screen.Dashboard -> 1
-                targetState is Screen.Dashboard -> -1
+                initialState is Screen.Main -> 1
+                targetState is Screen.Main -> -1
                 else -> 1
             }
             (slideInHorizontally(
@@ -150,15 +147,12 @@ private fun NavigationHost(
         label = "screen_transition"
     ) { screen ->
         when (screen) {
-            is Screen.Dashboard -> {
-                val uiState by dashboardViewModel.uiState.collectAsState()
-                DashboardScreen(
-                    uiState = uiState,
-                    onSubscriptionClick = { sub -> onNavigate(Screen.EditSubscription(sub)) },
-                    onSettingsClick = { onNavigate(Screen.Settings) },
-                    onDeleteSelected = { subs -> dashboardViewModel.deleteSelected(subs) },
-                    onDeleteAll = { dashboardViewModel.deleteAll() },
-                    onAddClick = { onNavigate(Screen.EditSubscription(null)) }
+            is Screen.Main -> {
+                MainScreen(
+                    dashboardViewModel = dashboardViewModel,
+                    addViewModel = addViewModel,
+                    settingsViewModel = settingsViewModel,
+                    onEditSubscription = { sub -> onNavigate(Screen.EditSubscription(sub)) }
                 )
             }
 
@@ -166,14 +160,7 @@ private fun NavigationHost(
                 AddSubscriptionScreen(
                     viewModel = addViewModel,
                     existingSubscription = screen.subscription,
-                    onNavigateBack = { onNavigate(Screen.Dashboard) }
-                )
-            }
-
-            is Screen.Settings -> {
-                SettingsScreen(
-                    viewModel = settingsViewModel,
-                    onNavigateBack = { onNavigate(Screen.Dashboard) }
+                    onNavigateBack = { onNavigate(Screen.Main) }
                 )
             }
         }
