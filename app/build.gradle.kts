@@ -12,7 +12,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.szil.submonitor"
+        applicationId = "com.szil.dues"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -40,6 +40,11 @@ android {
     buildFeatures {
         compose = true
     }
+}
+
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {

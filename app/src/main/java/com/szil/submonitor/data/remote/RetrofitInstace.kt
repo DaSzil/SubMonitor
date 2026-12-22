@@ -6,7 +6,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 object RetrofitInstance {
     val exchangeRateApi: ExchangeRateApi by lazy {
         Retrofit.Builder()
-            .baseUrl("https://api.frankfurter.app/")
+            .baseUrl("https://api.frankfurter.dev/v1/")
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(ExchangeRateApi::class.java)

@@ -7,7 +7,7 @@ import android.os.Build
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.szil.submonitor.data.local.AppDatabase
+import com.szil.submonitor.data.repository.CostSnapshotRepository
 import com.szil.submonitor.data.repository.ExchangeRateRepository
 import com.szil.submonitor.data.repository.SubscriptionRepository
 import com.szil.submonitor.data.repository.WageRepository
@@ -56,5 +56,10 @@ class SubMonitorApplication : Application() {
             ExistingPeriodicWorkPolicy.KEEP,
             request
         )
+    }
+
+
+    val costSnapshotRepository: CostSnapshotRepository by lazy {
+        CostSnapshotRepository(AppDatabase.getInstance(this).costSnapshotDao())
     }
 }

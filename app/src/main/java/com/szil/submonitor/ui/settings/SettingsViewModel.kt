@@ -2,6 +2,7 @@ package com.szil.submonitor.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.szil.submonitor.data.repository.CostSnapshotRepository
 import com.szil.submonitor.data.repository.SubscriptionRepository
 import com.szil.submonitor.data.repository.WageRepository
 import kotlinx.coroutines.flow.SharingStarted
@@ -10,7 +11,8 @@ import kotlinx.coroutines.launch
 
 class SettingsViewModel(
     private val wageRepository: WageRepository,
-    private val subscriptionRepository: SubscriptionRepository
+    private val subscriptionRepository: SubscriptionRepository,
+    private val costSnapshotRepository: CostSnapshotRepository
 ) : ViewModel() {
 
     val hourlyWage = wageRepository.hourlyWage.stateIn(
@@ -43,6 +45,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             wageRepository.resetAll()
             subscriptionRepository.deleteAllSubscriptions()
+            costSnapshotRepository.deleteAllSnapshots()
         }
     }
 }

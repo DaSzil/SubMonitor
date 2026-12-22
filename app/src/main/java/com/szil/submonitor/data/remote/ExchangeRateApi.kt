@@ -13,7 +13,7 @@ data class ExchangeRateResponse(
 interface ExchangeRateApi {
     @GET("latest")
     suspend fun getLatestRate(
-        @Query("from") from: String,
-        @Query("to") to: String
+        @Query("base") from: String,
+        @Query("symbols") to: String
     ): ExchangeRateResponse
 }

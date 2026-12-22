@@ -30,10 +30,23 @@
     import com.szil.submonitor.ui.settings.SettingsScreen
     import com.szil.submonitor.ui.settings.SettingsViewModel
     import androidx.compose.foundation.layout.Box
+    import androidx.compose.foundation.layout.WindowInsets
     import androidx.compose.foundation.layout.offset
     import androidx.compose.foundation.layout.size
     import androidx.compose.ui.Alignment
     import androidx.compose.ui.unit.dp
+    import androidx.activity.enableEdgeToEdge
+    import androidx.compose.runtime.remember
+    import androidx.compose.ui.platform.LocalContext
+    import androidx.lifecycle.viewmodel.compose.viewModel
+    import com.szil.submonitor.AppDatabase
+    import com.szil.submonitor.data.repository.CostSnapshotRepository
+    import com.szil.submonitor.data.repository.ExchangeRateRepository
+    import com.szil.submonitor.data.repository.SubscriptionRepository
+    import com.szil.submonitor.data.repository.WageRepository
+    import com.szil.submonitor.ui.habits.HabitsViewModel
+    import com.szil.submonitor.ui.habits.HabitsViewModelFactory
+    import com.szil.submonitor.SubMonitorApplication
 
 
     @Composable
@@ -54,8 +67,6 @@
                     NavigationBar {
                         tabs.forEach { tab ->
                             if (tab == NavigationItem.ADD) {
-                                // Reserve the middle slot's width but render nothing here —
-                                // the actual button is drawn on top, overlapping the bar.
                                 NavigationBarItem(
                                     selected = false,
                                     onClick = {},
@@ -96,7 +107,7 @@
         ) { padding ->
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 2,
+                beyondViewportPageCount = 0,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
@@ -113,7 +124,18 @@
                             onAddClick = { scope.launch { pagerState.scrollToPage(NavigationItem.ADD.ordinal) } }
                         )
                     }
-                    NavigationItem.HABITS -> SpendingHabitsScreen()
+                    NavigationItem.HABITS -> {
+                        val app = LocalContext.current.applicationContext as SubMonitorApplication
+                        val habitsFactory = remember {
+                            HabitsViewModelFactory(
+                                app.costSnapshotRepository, app.subscriptionRepository,
+                                app.wageRepository, app.exchangeRateRepository
+                            )
+                        }
+                        val habitsViewModel: HabitsViewModel = viewModel(factory = habitsFactory)
+                        SpendingHabitsScreen(viewModel = habitsViewModel)
+                    }
+
                     NavigationItem.ADD -> AddSubscriptionScreen(
                         viewModel = addViewModel,
                         existingSubscription = null,

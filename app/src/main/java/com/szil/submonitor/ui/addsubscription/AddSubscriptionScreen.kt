@@ -55,6 +55,10 @@ import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
 import com.szil.submonitor.domain.model.Subscription
 import com.szil.submonitor.domain.model.formatRenewalDate
 import androidx.compose.material3.SelectableDates
+import com.szil.submonitor.domain.model.localToPickerDate
+import com.szil.submonitor.domain.model.pickerToLocalDate
+
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -170,7 +174,7 @@ fun AddSubscriptionScreen(
             OutlinedTextField(
                 value = costText,
                 onValueChange = {
-                    costText = it
+                    costText = it.replace(',', '.')
                     costError = null
                 },
                 label = { Text("Cost") },
@@ -361,7 +365,7 @@ fun AddSubscriptionScreen(
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = renewalDate,
+            initialSelectedDateMillis = localToPickerDate(renewalDate),
             selectableDates = object : SelectableDates {
                 override fun isSelectableDate(utcTimeMillis: Long): Boolean {
                     val today = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
@@ -370,7 +374,7 @@ fun AddSubscriptionScreen(
                         set(java.util.Calendar.SECOND, 0)
                         set(java.util.Calendar.MILLISECOND, 0)
                     }.timeInMillis
-                    return utcTimeMillis >= today
+                    return utcTimeMillis >= localToPickerDate(System.currentTimeMillis())
                 }
             }
         )
@@ -378,7 +382,7 @@ fun AddSubscriptionScreen(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
-                    datePickerState.selectedDateMillis?.let { renewalDate = it }
+                    datePickerState.selectedDateMillis?.let { renewalDate = pickerToLocalDate(it) }
                     showDatePicker = false
                 }) { Text("OK") }
             },

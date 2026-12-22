@@ -28,16 +28,16 @@ fun AboutScreen() {
                 .padding(padding)
                 .padding(16.dp)
         ) {
-            Text("SubMonitor", style = MaterialTheme.typography.headlineSmall)
+            Text("Dues", style = MaterialTheme.typography.headlineSmall)
             Text(
-                "Version 0.4",
+                "Version 1.0",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 2.dp, bottom = 16.dp)
             )
 
             Text("What it does", style = MaterialTheme.typography.titleSmall)
             Text(
-                "SubMonitor turns your subscription costs into hours worked, " +
+                "Dues turns your subscription costs into hours worked, " +
                         "so you can see what your recurring bills actually cost you in time.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
@@ -48,7 +48,7 @@ fun AboutScreen() {
             Text("Privacy", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
             Text(
                 "All subscription and wage data stays on your device. Nothing is sent " +
-                        "to a server except live currency exchange rates, fetched from Frankfurter.app.",
+                        "to a server except live currency exchange rates, fetched from Frankfurter.dev",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
             )

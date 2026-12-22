@@ -1,0 +1,3862 @@
+﻿
+===== app\src\androidTest\java\com\szil\submonitor\ExampleInstrumentedTest.kt =====
+
+package com.szil.submonitor
+
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.ext.junit.runners.AndroidJUnit4
+
+import org.junit.Test
+import org.junit.runner.RunWith
+
+import org.junit.Assert.*
+
+/**
+ * Instrumented test, which will execute on an Android device.
+ *
+ * See [testing documentation](http://d.android.com/tools/testing).
+ */
+@RunWith(AndroidJUnit4::class)
+class ExampleInstrumentedTest {
+    @Test
+    fun useAppContext() {
+        // Context of the app under test.
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals("com.szil.submonitor", appContext.packageName)
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\data\local\CostSnapshotDao.kt =====
+
+package com.szil.submonitor.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface CostSnapshotDao {
+    @Query("SELECT * FROM cost_snapshots ORDER BY weekStartDate ASC")
+    fun getAll(): Flow<List<CostSnapshotEntity>>
+
+    @Query("SELECT * FROM cost_snapshots WHERE weekStartDate = :weekStartDate LIMIT 1")
+    suspend fun getForWeek(weekStartDate: Long): CostSnapshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(snapshot: CostSnapshotEntity)
+}
+
+===== app\src\main\java\com\szil\submonitor\data\local\CostSnapshotEntity.kt =====
+
+package com.szil.submonitor.data.local
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "cost_snapshots")
+data class CostSnapshotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val weekStartDate: Long,
+    val totalMonthlyCost: Double,
+    val currency: String,
+    val hoursWorkedPerMonth: Double
+)
+
+===== app\src\main\java\com\szil\submonitor\data\local\SubscriptionDao.kt =====
+
+package com.szil.submonitor.data.local
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SubscriptionDao {
+    @Query("SELECT * FROM subscriptions ORDER BY nextRenewalDate ASC")
+    fun getAll(): Flow<List<SubscriptionEntity>>
+
+    @Insert
+    suspend fun insert(subscription: SubscriptionEntity)
+
+    @Update
+    suspend fun update(subscription: SubscriptionEntity)
+
+    @Delete
+    suspend fun delete(subscription: SubscriptionEntity)
+
+    @Query("DELETE FROM subscriptions")
+    suspend fun deleteAll()
+}
+
+===== app\src\main\java\com\szil\submonitor\data\local\SubscriptionEntity.kt =====
+
+package com.szil.submonitor.data.local
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "subscriptions")
+data class SubscriptionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val cost: Double,
+    val currency: String,
+    val billingCycle: String,      // "MONTHLY", "YEARLY", "WEEKLY"
+    val nextRenewalDate: Long,     // epoch millis
+    val category: String? = null
+)
+
+===== app\src\main\java\com\szil\submonitor\data\remote\ExchangeRateApi.kt =====
+
+package com.szil.submonitor.data.remote
+
+import retrofit2.http.GET
+import retrofit2.http.Query
+
+data class ExchangeRateResponse(
+    val amount: Double,
+    val base: String,
+    val date: String,
+    val rates: Map<String, Double>
+)
+
+interface ExchangeRateApi {
+    @GET("latest")
+    suspend fun getLatestRate(
+        @Query("from") from: String,
+        @Query("to") to: String
+    ): ExchangeRateResponse
+}
+
+===== app\src\main\java\com\szil\submonitor\data\remote\RetrofitInstace.kt =====
+
+package com.szil.submonitor.data.remote
+
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
+
+object RetrofitInstance {
+    val exchangeRateApi: ExchangeRateApi by lazy {
+        Retrofit.Builder()
+            .baseUrl("https://api.frankfurter.app/")
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(ExchangeRateApi::class.java)
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\data\repository\CostSnapshotRepository.kt =====
+
+package com.szil.submonitor.data.repository
+
+import com.szil.submonitor.data.local.CostSnapshotDao
+import com.szil.submonitor.data.local.CostSnapshotEntity
+import kotlinx.coroutines.flow.Flow
+import java.util.Calendar
+
+class CostSnapshotRepository(private val dao: CostSnapshotDao) {
+
+    fun getAllSnapshots(): Flow<List<CostSnapshotEntity>> = dao.getAll()
+
+    suspend fun recordSnapshotIfNeeded(totalMonthlyCost: Double, currency: String, hoursWorkedPerMonth: Double) {
+        val weekStart = currentWeekStart()
+        dao.insert(
+            CostSnapshotEntity(
+                weekStartDate = weekStart,
+                totalMonthlyCost = totalMonthlyCost,
+                currency = currency,
+                hoursWorkedPerMonth = hoursWorkedPerMonth
+            )
+        )
+    }
+
+    private fun currentWeekStart(): Long {
+        val calendar = Calendar.getInstance().apply {
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return calendar.timeInMillis
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\data\repository\ExchangeRepository.kt =====
+
+package com.szil.submonitor.data.repository
+
+import com.szil.submonitor.data.remote.RetrofitInstance
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+sealed class ExchangeRateState {
+    object Idle : ExchangeRateState()
+    object Loading : ExchangeRateState()
+    data class Success(val rates: Map<String, Double>, val base: String) : ExchangeRateState()
+    data class Error(val message: String) : ExchangeRateState()
+}
+
+class ExchangeRateRepository {
+    private val _state = MutableStateFlow<ExchangeRateState>(ExchangeRateState.Idle)
+    val state: StateFlow<ExchangeRateState> = _state.asStateFlow()
+
+    private var cachedRates: Map<String, Double> = emptyMap()
+    private var cachedBase: String? = null
+
+    suspend fun refreshRates(base: String, targets: List<String>) {
+        _state.value = ExchangeRateState.Loading
+        try {
+            val symbols = targets.filter { it != base }.joinToString(",")
+            if (symbols.isEmpty()) {
+                cachedRates = mapOf(base to 1.0)
+                cachedBase = base
+                _state.value = ExchangeRateState.Success(cachedRates, base)
+                return
+            }
+            val response = RetrofitInstance.exchangeRateApi.getLatestRate(from = base, to = symbols)
+            cachedRates = response.rates + (base to 1.0)
+            cachedBase = base
+            _state.value = ExchangeRateState.Success(cachedRates, base)
+        } catch (e: Exception) {
+            _state.value = ExchangeRateState.Error(e.message ?: "Failed to fetch exchange rates")
+        }
+    }
+
+    fun convert(amount: Double, from: String): Double? {
+        if (from == cachedBase) return amount
+        val rate = cachedRates[from] ?: return null
+        return amount / rate
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\data\repository\SubscriptionRepository.kt =====
+
+package com.szil.submonitor.data.repository
+
+import com.szil.submonitor.data.local.SubscriptionDao
+import com.szil.submonitor.data.local.SubscriptionEntity
+import com.szil.submonitor.domain.model.BillingCycle
+import com.szil.submonitor.domain.model.Subscription
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class SubscriptionRepository(private val dao: SubscriptionDao) {
+
+    fun getAllSubscriptions(): Flow<List<Subscription>> {
+        return dao.getAll().map { entities ->
+            entities.map { it.toDomainModel() }
+        }
+    }
+
+    suspend fun deleteSubscriptions(subscriptions: List<Subscription>) {
+        subscriptions.forEach { dao.delete(it.toEntity()) }
+    }
+
+    suspend fun deleteAllSubscriptions() {
+        dao.deleteAll()
+    }
+
+    suspend fun addSubscription(subscription: Subscription) {
+        dao.insert(subscription.toEntity())
+    }
+
+    suspend fun updateSubscription(subscription: Subscription) {
+        dao.update(subscription.toEntity())
+    }
+
+    suspend fun deleteSubscription(subscription: Subscription) {
+        dao.delete(subscription.toEntity())
+    }
+}
+
+
+private fun SubscriptionEntity.toDomainModel(): Subscription {
+    return Subscription(
+        id = id,
+        name = name,
+        cost = cost,
+        currency = currency,
+        billingCycle = BillingCycle.valueOf(billingCycle),
+        nextRenewalDate = nextRenewalDate,
+        category = category
+    )
+}
+
+private fun Subscription.toEntity(): SubscriptionEntity {
+    return SubscriptionEntity(
+        id = id,
+        name = name,
+        cost = cost,
+        currency= currency,
+        billingCycle = billingCycle.name,
+        nextRenewalDate = nextRenewalDate,
+        category = category
+    )
+}
+
+
+
+===== app\src\main\java\com\szil\submonitor\data\repository\WageRepository.kt =====
+
+package com.szil.submonitor.data.repository
+
+import android.content.Context
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "settings")
+private val HOURLY_WAGE_KEY = doublePreferencesKey("hourly_wage")
+private val WAGE_CURRENCY_KEY = stringPreferencesKey("wage_currency")
+private val WAGE_INPUT_MODE_KEY = stringPreferencesKey("wage_input_mode")
+private val LAST_SALARY_INPUT_KEY = doublePreferencesKey("last_salary_input")
+private val LAST_HOURS_PER_WEEK_KEY = doublePreferencesKey("last_hours_per_week")
+
+class WageRepository(private val context: Context) {
+
+
+    val hourlyWage: Flow<Double> = context.dataStore.data.map { it[HOURLY_WAGE_KEY] ?: 0.0 }
+    val wageCurrency: Flow<String> = context.dataStore.data.map { it[WAGE_CURRENCY_KEY] ?: SUPPORTED_CURRENCIES.first() }
+    val wageInputMode: Flow<String> = context.dataStore.data.map { it[WAGE_INPUT_MODE_KEY] ?: "HOURLY" }
+    val lastSalaryInput: Flow<Double> = context.dataStore.data.map { it[LAST_SALARY_INPUT_KEY] ?: 0.0 }
+    val lastHoursPerWeek: Flow<Double> = context.dataStore.data.map { it[LAST_HOURS_PER_WEEK_KEY] ?: 40.0 }
+
+    suspend fun setHourlyWage(wage: Double) {
+        context.dataStore.edit { it[HOURLY_WAGE_KEY] = wage  }
+    }
+
+    suspend fun setWageCurrency(currency: String) {
+        context.dataStore.edit { it[WAGE_CURRENCY_KEY] = currency }
+    }
+
+    suspend fun resetAll(){
+        context.dataStore.edit {it.clear()}
+    }
+
+    suspend fun setWageInputDetails(mode: String, salaryInput: Double, hoursPerWeek: Double){
+        context.dataStore.edit{
+            it[WAGE_INPUT_MODE_KEY] = mode
+            it[LAST_SALARY_INPUT_KEY] = salaryInput
+            it[LAST_HOURS_PER_WEEK_KEY] = hoursPerWeek
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\domain\model\Category.kt =====
+
+package com.szil.submonitor.domain.model
+
+val DEFAULT_CATEGORIES = listOf("Streaming", "Music", "Gaming", "Fitness", "Software", "News", "Other")
+
+===== app\src\main\java\com\szil\submonitor\domain\model\Currency.kt =====
+
+package com.szil.submonitor.domain.model
+
+val SUPPORTED_CURRENCIES = listOf("RON", "USD", "EUR", "GBP")
+
+===== app\src\main\java\com\szil\submonitor\domain\model\DateFormatting.kt =====
+
+package com.szil.submonitor.domain.model
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun formatRenewalDate(epochMillis: Long): String {
+    val formatter = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+    return formatter.format(Date(epochMillis))
+}
+
+===== app\src\main\java\com\szil\submonitor\domain\model\SubscriptionCalculations.kt =====
+
+package com.szil.submonitor.domain.model
+
+fun Subscription.monthlyCost(): Double {
+    return when (billingCycle) {
+        BillingCycle.WEEKLY -> cost * 4.345   // average weeks per month
+        BillingCycle.MONTHLY -> cost
+        BillingCycle.YEARLY -> cost / 12
+    }
+}
+
+fun List<Subscription>.totalMonthlyCost(): Double {
+    return sumOf { it.monthlyCost() }
+}
+
+fun Double.toHoursWorked(hourlyWage: Double): Double {
+    require(hourlyWage > 0) { "Hourly wage must be greater than zero" }
+    return this / hourlyWage
+}
+
+fun monthlySalaryToHourlyWage(monthlySalary: Double, hoursPerWeek: Double): Double {
+    require(monthlySalary > 0) { "Monthly salary must be greater than zero" }
+    require(hoursPerWeek > 0) { "Hours per week must be greater than zero" }
+    val annualSalary = monthlySalary * 12
+    return annualSalaryToHourlyWage(annualSalary, hoursPerWeek)
+}
+
+fun annualSalaryToHourlyWage(annualSalary: Double, hoursPerWeek: Double): Double {
+    require(annualSalary > 0) { "Annual salary must be greater than zero" }
+    require(hoursPerWeek > 0) { "Hours per week must be greater than zero" }
+    return annualSalary / 52 / hoursPerWeek
+}
+
+fun hourlyWageToAnnualSalary(hourlyWage: Double, hoursPerWeek: Double): Double =
+    hourlyWage * hoursPerWeek * 52
+
+fun hourlyWageToMonthlySalary(hourlyWage: Double, hoursPerWeek: Double): Double =
+    (hourlyWage * hoursPerWeek * 52) / 12
+
+fun Subscription.rollForwardIfPastDue(now: Long = System.currentTimeMillis()): Subscription {
+    if (nextRenewalDate >= now) return this
+    val calendar = java.util.Calendar.getInstance().apply { timeInMillis = nextRenewalDate }
+    while (calendar.timeInMillis < now) {
+        when (billingCycle) {
+            BillingCycle.WEEKLY -> calendar.add(java.util.Calendar.WEEK_OF_YEAR, 1)
+            BillingCycle.MONTHLY -> calendar.add(java.util.Calendar.MONTH, 1)
+            BillingCycle.YEARLY -> calendar.add(java.util.Calendar.YEAR, 1)
+        }
+    }
+    return copy(nextRenewalDate = calendar.timeInMillis)
+}
+
+===== app\src\main\java\com\szil\submonitor\domain\model\Subscriptions.kt =====
+
+package com.szil.submonitor.domain.model
+
+enum class BillingCycle {
+    WEEKLY, MONTHLY, YEARLY
+}
+
+data class Subscription(
+    val id: Long = 0,
+    val name: String,
+    val cost: Double,
+    val currency: String,
+    val billingCycle: BillingCycle,
+    val nextRenewalDate: Long,
+    val category: String? = null
+)
+
+===== app\src\main\java\com\szil\submonitor\notification\RenewalReminderWorker.kt =====
+
+package com.szil.submonitor.notification
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.szil.submonitor.AppDatabase
+import com.szil.submonitor.data.repository.CostSnapshotRepository
+import com.szil.submonitor.data.repository.ExchangeRateRepository
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
+import com.szil.submonitor.domain.model.monthlyCost
+import kotlinx.coroutines.flow.first
+import java.util.concurrent.TimeUnit
+
+class RenewalReminderWorker(
+    context: Context,
+    params: WorkerParameters
+) : CoroutineWorker(context, params) {
+
+    override suspend fun doWork(): Result {
+
+        val subscriptionRepository = SubscriptionRepository(AppDatabase.getInstance(applicationContext).subscriptionDao())
+        val wageRepository = WageRepository(applicationContext)
+        val exchangeRateRepository = ExchangeRateRepository()
+        val costSnapshotRepository = CostSnapshotRepository(AppDatabase.getInstance(applicationContext).costSnapshotDao())
+
+        val subscriptions = subscriptionRepository.getAllSubscriptions().first()
+        val wageCurrency = wageRepository.wageCurrency.first()
+        val hourlyWage = wageRepository.hourlyWage.first()
+
+        exchangeRateRepository.refreshRates(base = wageCurrency, targets = SUPPORTED_CURRENCIES)
+
+        val totalMonthlyCost = subscriptions.sumOf { sub ->
+            val monthly = sub.monthlyCost()
+            if (sub.currency == wageCurrency) monthly
+            else exchangeRateRepository.convert(monthly, sub.currency) ?: 0.0
+        }
+
+        val hoursWorked = if (hourlyWage > 0) totalMonthlyCost / hourlyWage else 0.0
+
+        costSnapshotRepository.recordSnapshotIfNeeded(totalMonthlyCost, wageCurrency, hoursWorked)
+
+
+        val now = System.currentTimeMillis()
+        val threeDaysMillis = TimeUnit.DAYS.toMillis(3)
+
+        subscriptions.forEach { sub ->
+            val timeUntilRenewal = sub.nextRenewalDate - now
+            if (timeUntilRenewal in 0..threeDaysMillis) {
+                val daysLeft = TimeUnit.MILLISECONDS.toDays(timeUntilRenewal)
+                showNotification(sub.id, sub.name, daysLeft)
+            }
+        }
+
+        return Result.success()
+    }
+
+    private fun showNotification(subscriptionId: Long, name: String, daysLeft: Long) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ActivityCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+        }
+
+        val dayText = if (daysLeft == 0L) "today" else "in $daysLeft day${if (daysLeft == 1L) "" else "s"}"
+
+        val notification = NotificationCompat.Builder(applicationContext, "renewal_reminders")
+            .setSmallIcon(android.R.drawable.ic_dialog_info) // placeholder — replace with a real app icon later
+            .setContentTitle("$name renews $dayText")
+            .setContentText("Tap to check your subscriptions")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        val manager = applicationContext.getSystemService(NotificationManager::class.java)
+        manager.notify(subscriptionId.toInt(), notification)
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\about\AboutScreen.kt =====
+
+package com.szil.submonitor.ui.about
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AboutScreen() {
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("About") }) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(padding)
+                .padding(16.dp)
+        ) {
+            Text("Dues", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Version 0.5",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 2.dp, bottom = 16.dp)
+            )
+
+            Text("What it does", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Dues turns your subscription costs into hours worked, " +
+                        "so you can see what your recurring bills actually cost you in time.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+            )
+
+            HorizontalDivider()
+
+            Text("Privacy", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
+            Text(
+                "All subscription and wage data stays on your device. Nothing is sent " +
+                        "to a server except live currency exchange rates, fetched from Frankfurter.app.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+            )
+
+            HorizontalDivider()
+
+            Text("Contact", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
+            Text(
+                "Feedback or bug reports welcome.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\addsubscription\AddSubscriptionScreen.kt =====
+
+package com.szil.submonitor.ui.addsubscription
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.szil.submonitor.domain.model.BillingCycle
+import com.szil.submonitor.domain.model.DEFAULT_CATEGORIES
+import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
+import com.szil.submonitor.domain.model.Subscription
+import com.szil.submonitor.domain.model.formatRenewalDate
+import androidx.compose.material3.SelectableDates
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddSubscriptionScreen(
+    viewModel: AddSubscriptionViewModel,
+    existingSubscription: Subscription? = null,
+    onNavigateBack: () -> Unit
+) {
+    val isEditing = existingSubscription != null
+    val focusManager = LocalFocusManager.current
+
+    var name by remember { mutableStateOf(existingSubscription?.name ?: "") }
+    var costText by remember { mutableStateOf(existingSubscription?.cost?.toString() ?: "") }
+    var currency by remember { mutableStateOf(existingSubscription?.currency ?: SUPPORTED_CURRENCIES.first()) }
+    var billingCycle by remember { mutableStateOf(existingSubscription?.billingCycle ?: BillingCycle.MONTHLY) }
+    var category by remember { mutableStateOf(existingSubscription?.category ?: DEFAULT_CATEGORIES.first()) }
+    var isCustomCategory by remember {
+        mutableStateOf(existingSubscription?.category?.let { it !in DEFAULT_CATEGORIES } ?: false)
+    }
+
+    var currencyExpanded by remember { mutableStateOf(false) }
+    var categoryExpanded by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf(false) }
+
+    var nameError by remember { mutableStateOf<String?>(null) }
+    var costError by remember { mutableStateOf<String?>(null) }
+
+    var renewalDate by remember {
+        mutableStateOf(existingSubscription?.nextRenewalDate ?: System.currentTimeMillis())
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    fun validate(): Boolean {
+        var valid = true
+        if (name.isBlank()) {
+            nameError = "Name is required"
+            valid = false
+        } else {
+            nameError = null
+        }
+        val cost = costText.toDoubleOrNull()
+        if (cost == null || cost <= 0) {
+            costError = "Enter a valid amount"
+            valid = false
+        } else {
+            costError = null
+        }
+        return valid
+    }
+
+    fun save() {
+        if (!validate()) return
+        val cost = costText.toDoubleOrNull() ?: return
+        if (isEditing) {
+            existingSubscription?.let {
+                viewModel.updateSubscription(it, name, cost, currency, billingCycle, category, renewalDate)
+            }
+        } else {
+            viewModel.addSubscription(name, cost, currency, billingCycle, category, renewalDate)
+        }
+        onNavigateBack()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(if (isEditing) "Edit Subscription" else "New Subscription")
+                },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(padding)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = {
+                    name = it
+                    nameError = null
+                },
+                label = { Text("Subscription name") },
+                placeholder = { Text("e.g. Netflix") },
+                isError = nameError != null,
+                supportingText = nameError?.let { { Text(it) } },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                )
+            )
+
+            OutlinedTextField(
+                value = costText,
+                onValueChange = {
+                    costText = it
+                    costError = null
+                },
+                label = { Text("Cost") },
+                placeholder = { Text("9.99") },
+                isError = costError != null,
+                supportingText = costError?.let { { Text(it) } },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { focusManager.clearFocus() }
+                )
+            )
+
+            // Currency picker — plain Box + tap overlay + DropdownMenu (stable, avoids
+            // ExposedDropdownMenu API instability seen elsewhere in this project)
+            Box {
+                OutlinedTextField(
+                    value = currency,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Currency") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable { currencyExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = currencyExpanded,
+                    onDismissRequest = { currencyExpanded = false }
+                ) {
+                    SUPPORTED_CURRENCIES.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option) },
+                            onClick = {
+                                currency = option
+                                currencyExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Category",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (isCustomCategory) {
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Custom category") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(
+                    onClick = {
+                        isCustomCategory = false
+                        category = DEFAULT_CATEGORIES.first()
+                    },
+                    modifier = Modifier.align(Alignment.Start)
+                ) {
+                    Text("Choose from list instead")
+                }
+            } else {
+                Box {
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { categoryExpanded = true }
+                    )
+                    DropdownMenu(
+                        expanded = categoryExpanded,
+                        onDismissRequest = { categoryExpanded = false }
+                    ) {
+                        DEFAULT_CATEGORIES.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = {
+                                    category = option
+                                    categoryExpanded = false
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("+ Custom category") },
+                            onClick = {
+                                isCustomCategory = true
+                                category = ""
+                                categoryExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Billing cycle",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            BillingCycle.entries.forEach { cycle ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = billingCycle == cycle,
+                        onClick = { billingCycle = cycle }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = cycle.name.lowercase().replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+            }
+
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Next renewal date",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Box {
+                OutlinedTextField(
+                    value = formatRenewalDate(renewalDate),
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable { showDatePicker = true }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Button(
+                onClick = {
+                   save()
+                },
+                modifier = Modifier.padding(top = 16.dp)
+            ) {
+                Text("Save")
+            }
+
+            if (isEditing) {
+                Button(
+                    onClick = { pendingDelete = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Delete Subscription")
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = renewalDate,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val today = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                        set(java.util.Calendar.MINUTE, 0)
+                        set(java.util.Calendar.SECOND, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    return utcTimeMillis >= today
+                }
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { renewalDate = it }
+                    showDatePicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (pendingDelete) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = false },
+            title = { Text("Delete subscription?") },
+            text = { Text("This will permanently delete \"${existingSubscription?.name}\".") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        existingSubscription?.let { viewModel.deleteSubscription(it) }
+                        pendingDelete = false
+                        onNavigateBack()
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\addsubscription\AddSubscriptionViewModel.kt =====
+
+package com.szil.submonitor.ui.addsubscription
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.domain.model.BillingCycle
+import com.szil.submonitor.domain.model.Subscription
+import kotlinx.coroutines.launch
+
+class AddSubscriptionViewModel(
+    private val repository: SubscriptionRepository
+) : ViewModel() {
+
+    fun addSubscription(
+        name: String,
+        cost: Double,
+        currency: String,
+        billingCycle: BillingCycle,
+        category: String?,
+        nextRenewalDate: Long
+    ) {
+        viewModelScope.launch {
+            repository.addSubscription(
+                Subscription(
+                    name = name,
+                    cost = cost,
+                    currency = currency,
+                    billingCycle = billingCycle,
+                    nextRenewalDate = System.currentTimeMillis(),
+                    category = category
+                )
+            )
+        }
+    }
+
+    fun updateSubscription(
+        existing: Subscription,
+        name: String,
+        cost: Double,
+        currency: String,
+        billingCycle: BillingCycle,
+        category: String?,
+        nextRenewalDate: Long
+    ) {
+        viewModelScope.launch {
+            repository.updateSubscription(
+                existing.copy(
+                    name = name,
+                    cost = cost,
+                    currency = currency,
+                    billingCycle = billingCycle,
+                    category = category,
+                    nextRenewalDate = nextRenewalDate
+                )
+            )
+        }
+    }
+
+    fun deleteSubscription(subscription: Subscription) {
+        viewModelScope.launch {
+            repository.deleteSubscription(subscription)
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\addsubscription\AddSubscriptionViewModelFactory.kt =====
+
+package com.szil.submonitor.ui.addsubscription
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.szil.submonitor.data.repository.SubscriptionRepository
+
+class AddSubscriptionViewModelFactory(
+    private val repository: SubscriptionRepository) : ViewModelProvider.Factory {
+
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(AddSubscriptionViewModel::class.java)) {
+            @Suppress("UNCHECKED_CAST")
+            return AddSubscriptionViewModel(repository) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\dashboard\DashboardScreen.kt =====
+
+package com.szil.submonitor.ui.dashboard
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.szil.submonitor.domain.model.Subscription
+import com.szil.submonitor.domain.model.monthlyCost
+import com.szil.submonitor.domain.model.formatRenewalDate
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun DashboardScreen(
+    uiState: DashboardUiState,
+    onSubscriptionClick: (Subscription) -> Unit,
+    onSettingsClick: () -> Unit,
+    onDeleteSelected: (List<Subscription>) -> Unit,
+    onDeleteAll: () -> Unit,
+    onAddClick: () -> Unit
+) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+
+    var pendingDeleteAll by remember { mutableStateOf(false) }
+    var pendingDeleteSelected by remember { mutableStateOf(false) }
+    var pendingDeleteCategory by remember { mutableStateOf<CategoryGroup?>(null) }
+
+    var collapsedCategories by remember { mutableStateOf(setOf<String>()) }
+
+    var snackbarMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(snackbarMessage) {
+        snackbarMessage?.let {
+            snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Short)
+            snackbarMessage = null
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = if (selectionMode) "${selectedIds.size} selected" else "Dues",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    if (selectionMode) {
+                        TextButton(
+                            onClick = {
+                                selectedIds = emptySet()
+                                selectionMode = false
+                            }
+                        ) { Text("Cancel") }
+                    }
+                },
+                actions = {
+                    if (selectionMode) {
+                        IconButton(
+                            onClick = { pendingDeleteSelected = true },
+                            enabled = selectedIds.isNotEmpty()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete selected"
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = onSettingsClick) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Settings"
+                            )
+                        }
+                        if (uiState.subscriptions.isNotEmpty()) {
+                            IconButton(onClick = { pendingDeleteAll = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete all"
+                                )
+                            }
+                        }
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "hero") {
+                HeroCard(
+                    hoursWorked = uiState.hoursWorkedPerMonth,
+                    totalCost = uiState.totalMonthlyCost,
+                    currency = uiState.wageCurrency,
+                    conversionUnavailable = uiState.conversionUnavailable,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 4.dp)
+                )
+            }
+
+            item(key = "header") {
+                Text(
+                    text = "Your subscriptions",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                )
+            }
+
+            if (uiState.subscriptions.isEmpty()) {
+                item(key = "empty") {
+                    EmptyState(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp)
+                    )
+                }
+            } else {
+                uiState.groupedByCategory.forEach { group ->
+                    val isCollapsed = group.category in collapsedCategories
+
+                    item(key = "header_${group.category}") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 2.dp)
+                                .combinedClickable(
+                                    onClick = {
+                                        collapsedCategories = if (isCollapsed) {
+                                            collapsedCategories - group.category
+                                        } else {
+                                            collapsedCategories + group.category
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectionMode = true
+                                        selectedIds = selectedIds + group.subscriptions.map { it.id }
+                                    }
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (isCollapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (isCollapsed) "Expand" else "Collapse",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = group.category,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "${String.format("%.2f", group.subtotalInWageCurrency)} ${uiState.wageCurrency}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (!isCollapsed) {
+                        items(
+                            items = group.subscriptions,
+                            key = { it.id }
+                        ) { subscription ->
+                            SubscriptionItem(
+                                subscription = subscription,
+                                isSelected = subscription.id in selectedIds,
+                                selectionMode = selectionMode,
+                                onClick = {
+                                    if (selectionMode) {
+                                        selectedIds = if (subscription.id in selectedIds) {
+                                            selectedIds - subscription.id
+                                        } else {
+                                            selectedIds + subscription.id
+                                        }
+                                        if (selectedIds.isEmpty()) selectionMode = false
+                                    } else {
+                                        onSubscriptionClick(subscription)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectionMode = true
+                                    selectedIds = selectedIds + subscription.id
+                                },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pendingDeleteSelected) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSelected = false },
+            title = { Text("Delete subscriptions?") },
+            text = {
+                if(selectedIds.size > 1){
+                    Text("This will permanently delete ${selectedIds.size} subscriptions.")
+                }
+                else{
+                    Text("This will permanently delete ${selectedIds.size} subscription.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toDelete = uiState.subscriptions.filter { it.id in selectedIds }
+                    if(toDelete.size > 1){
+                        snackbarMessage = "Deleted ${toDelete.size} subscriptions."
+                    }
+                    else{
+                        snackbarMessage = "Deleted ${toDelete.size} subscription."
+                    }
+                    onDeleteSelected(toDelete)
+                    selectedIds = emptySet()
+                    selectionMode = false
+                    pendingDeleteSelected = false
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSelected = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (pendingDeleteAll) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAll = false },
+            title = { Text("Delete all subscriptions?") },
+            text = { Text("This will permanently delete all (${uiState.subscriptions.size}) subscriptions. This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteAll()
+                    snackbarMessage = "Deleted all subscriptions"
+                    pendingDeleteAll = false
+                }) { Text("Delete all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAll = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun HeroCard(
+    hoursWorked: Double,
+    totalCost: Double,
+    currency: String,
+    conversionUnavailable: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Text(
+                text = "Hours worked per month",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+            )
+            Text(
+                text = String.format("%.1f h", hoursWorked),
+                style = MaterialTheme.typography.displayLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Total monthly cost",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                )
+                Text(
+                    text = "${String.format("%.2f", totalCost)} $currency",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (conversionUnavailable) {
+                Text(
+                    text = "Some subscriptions couldn't be converted",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SubscriptionItem(
+    subscription: Subscription,
+    isSelected: Boolean,
+    selectionMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        else
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        label = "selectionColor"
+    )
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(categoryColor(subscription.category)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = subscription.name.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.width(16.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = subscription.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                subscription.category?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "${String.format("%.2f", subscription.monthlyCost())} ${subscription.currency}/month",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+
+                val isOverdue = subscription.nextRenewalDate < System.currentTimeMillis()
+
+                Text(
+                    text = if (isOverdue) {
+                        "Renewal overdue"
+                    } else {
+                        "Renews ${formatRenewalDate(subscription.nextRenewalDate)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isOverdue) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
+            AnimatedVisibility(visible = selectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(80.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = null,
+                modifier = Modifier.size(36.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "No subscriptions yet",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "Tap + to add your first one",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun categoryColor(category: String?): Color {
+    return when (category?.lowercase()) {
+        "entertainment" -> Color(0xFFE91E63)
+        "productivity" -> Color(0xFF2196F3)
+        "health" -> Color(0xFF4CAF50)
+        "finance" -> Color(0xFFFF9800)
+        "education" -> Color(0xFF9C27B0)
+        "utilities" -> Color(0xFF607D8B)
+        else -> MaterialTheme.colorScheme.primary
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\dashboard\DashboardViewModel.kt =====
+
+package com.szil.submonitor.ui.dashboard
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.szil.submonitor.data.repository.ExchangeRateRepository
+import com.szil.submonitor.data.repository.ExchangeRateState
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
+import com.szil.submonitor.domain.model.Subscription
+import com.szil.submonitor.domain.model.monthlyCost
+import com.szil.submonitor.domain.model.rollForwardIfPastDue
+import com.szil.submonitor.domain.model.toHoursWorked
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class CategoryGroup(
+    val category: String,
+    val subscriptions: List<Subscription>,
+    val subtotalInWageCurrency: Double
+)
+
+data class DashboardUiState(
+    val subscriptions: List<Subscription> = emptyList(),
+    val groupedByCategory: List<CategoryGroup> = emptyList(),
+    val totalMonthlyCost: Double = 0.0,
+    val hourlyWage: Double = 0.0,
+    val wageCurrency: String = "RON",
+    val hoursWorkedPerMonth: Double = 0.0,
+    val conversionUnavailable: Boolean = false
+)
+
+class DashboardViewModel(
+    private val subscriptionRepository: SubscriptionRepository,
+    private val wageRepository: WageRepository,
+    private val exchangeRateRepository: ExchangeRateRepository
+) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            subscriptionRepository.getAllSubscriptions().collect { subs ->
+                subs.forEach { sub ->
+                    val rolled = sub.rollForwardIfPastDue()
+                    if (rolled.nextRenewalDate != sub.nextRenewalDate) {
+                        subscriptionRepository.updateSubscription(rolled)
+                    }
+                }
+            }
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            wageRepository.wageCurrency.collect { currency ->
+                exchangeRateRepository.refreshRates(base = currency, targets = SUPPORTED_CURRENCIES)
+            }
+        }
+    }
+
+    val uiState = combine(
+        subscriptionRepository.getAllSubscriptions(),
+        wageRepository.hourlyWage,
+        wageRepository.wageCurrency,
+        exchangeRateRepository.state
+    ) { subscriptions, wage, wageCurrency, rateState ->
+        val ratesReady = rateState is ExchangeRateState.Success
+
+        var conversionFailed = false
+        val totalInWageCurrency = subscriptions.sumOf { sub ->
+            val monthly = sub.monthlyCost()
+            if (sub.currency == wageCurrency) {
+                monthly
+            } else if (ratesReady) {
+                val converted = exchangeRateRepository.convert(monthly, sub.currency)
+                if (converted == null) { conversionFailed = true; 0.0 } else converted
+            } else {
+                conversionFailed = true
+                0.0
+            }
+        }
+
+        val grouped = subscriptions
+            .groupBy { it.category ?: "Uncategorized" }
+            .map { (category, subs) ->
+                val subtotal = subs.sumOf { sub ->
+                    val monthly = sub.monthlyCost()
+                    if (sub.currency == wageCurrency) monthly
+                    else exchangeRateRepository.convert(monthly, sub.currency) ?: 0.0
+                }
+                CategoryGroup(category = category, subscriptions = subs, subtotalInWageCurrency = subtotal)
+            }
+            .sortedByDescending { it.subtotalInWageCurrency }
+
+        DashboardUiState(
+            subscriptions = subscriptions,
+            totalMonthlyCost = totalInWageCurrency,
+            groupedByCategory = grouped,
+            hourlyWage = wage,
+            wageCurrency = wageCurrency,
+            hoursWorkedPerMonth = if (wage > 0) totalInWageCurrency.toHoursWorked(wage) else 0.0,
+            conversionUnavailable = conversionFailed
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = DashboardUiState()
+    )
+
+    fun deleteSelected(subscriptions: List<Subscription>) {
+        viewModelScope.launch {
+            subscriptionRepository.deleteSubscriptions(subscriptions)
+        }
+    }
+
+    fun deleteAll() {
+        viewModelScope.launch {
+            subscriptionRepository.deleteAllSubscriptions()
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\dashboard\DashboardViewModelFactory.kt =====
+
+package com.szil.submonitor.ui.dashboard
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.szil.submonitor.data.repository.ExchangeRateRepository
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+
+class DashboardViewModelFactory(
+    private val subscriptionRepository: SubscriptionRepository,
+    private val wageRepository: WageRepository,
+    private val exchangeRateRepository: ExchangeRateRepository
+) : ViewModelProvider.Factory {
+
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(DashboardViewModel::class.java)) {
+            @Suppress("UNCHECKED_CAST")
+            return DashboardViewModel(subscriptionRepository, wageRepository, exchangeRateRepository) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\habits\HabitsViewModel.kt =====
+
+package com.szil.submonitor.ui.habits
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.szil.submonitor.data.repository.CostSnapshotRepository
+import com.szil.submonitor.data.repository.ExchangeRateRepository
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+import com.szil.submonitor.domain.model.monthlyCost
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
+import kotlinx.coroutines.flow.stateIn
+import kotlin.math.abs
+
+data class SnapshotPoint(
+    val weekStartDate: Long,
+    val totalMonthlyCost: Double,
+    val hoursWorkedPerMonth: Double
+)
+
+enum class TimeRange(val weeks: Int?, val label: String) {
+    FOUR(4, "4W"),
+    EIGHT(8, "8W"),
+    TWELVE(12, "12W"),
+    ALL(null, "All")
+}
+
+data class HabitsUiState(
+    val points: List<SnapshotPoint> = emptyList(),
+    val currency: String = "",
+    val percentChangeFromPrevious: Double? = null,
+    val selectedRange: TimeRange = TimeRange.ALL
+)
+
+
+class HabitsViewModel(
+    snapshotRepository: CostSnapshotRepository,
+    subscriptionRepository: SubscriptionRepository,
+    wageRepository: WageRepository,
+    exchangeRateRepository: ExchangeRateRepository
+) : ViewModel() {
+
+
+    init {
+        viewModelScope.launch {
+            wageRepository.wageCurrency.collect { currency ->
+                exchangeRateRepository.refreshRates(base = currency, targets = SUPPORTED_CURRENCIES)
+            }
+        }
+    }
+
+    private val selectedRange = MutableStateFlow(TimeRange.ALL)
+
+    val uiState: StateFlow<HabitsUiState> = combine(
+        snapshotRepository.getAllSnapshots(),
+        selectedRange
+    ) { snapshots, range ->
+        val allPoints = snapshots.map {
+            SnapshotPoint(it.weekStartDate, it.totalMonthlyCost, it.hoursWorkedPerMonth)
+        }
+
+        val visiblePoints = if (range.weeks != null) allPoints.takeLast(range.weeks) else allPoints
+        val currency = snapshots.lastOrNull()?.currency ?: ""
+
+        // percent change always compares the two most recent snapshots,
+        // independent of the selected viewing window
+        val percentChange = if (allPoints.size >= 2) {
+            val previous = allPoints[allPoints.size - 2].totalMonthlyCost
+            val latest = allPoints.last().totalMonthlyCost
+            if (previous > 0) ((latest - previous) / previous) * 100 else null
+        } else null
+
+        HabitsUiState(
+            points = visiblePoints,
+            currency = currency,
+            percentChangeFromPrevious = percentChange,
+            selectedRange = range
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = HabitsUiState()
+    )
+
+    val categoryBreakdown: StateFlow<List<Pair<String, Double>>> =
+        combine(
+            subscriptionRepository.getAllSubscriptions(),
+            wageRepository.wageCurrency,
+            exchangeRateRepository.state
+        ) { subs, wageCurrency, _ ->
+            subs.groupBy { it.category ?: "Uncategorized" }
+                .map { (category, list) ->
+                    val total = list.sumOf { sub ->
+                        val monthly = sub.monthlyCost()
+                        if (sub.currency == wageCurrency) monthly
+                        else exchangeRateRepository.convert(monthly, sub.currency) ?: 0.0
+                    }
+                    category to total
+                }
+                .sortedByDescending { it.second }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val insights: StateFlow<List<String>> = combine(uiState, categoryBreakdown) { state, breakdown ->
+        generateInsights(state.points, breakdown, state.currency)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    fun selectRange(range: TimeRange) {
+        selectedRange.value = range
+    }
+}
+
+private fun generateInsights(
+    points: List<SnapshotPoint>,
+    categoryBreakdown: List<Pair<String, Double>>,
+    currency: String
+): List<String> {
+    if (points.size < 2) return emptyList()
+
+    val insights = mutableListOf<String>()
+
+    val latestDiff = points.last().totalMonthlyCost - points[points.size - 2].totalMonthlyCost
+    if (latestDiff != 0.0) {
+        var streak = 1
+        for (i in points.size - 1 downTo 1) {
+            val diff = points[i].totalMonthlyCost - points[i - 1].totalMonthlyCost
+            if (diff != 0.0 && (diff > 0) == (latestDiff > 0)) streak++ else break
+        }
+        if (streak >= 3) {
+            val word = if (latestDiff > 0) "risen" else "dropped"
+            insights.add("Your costs have $word for $streak weeks in a row.")
+        }
+    }
+
+    val average = points.map { it.totalMonthlyCost }.average()
+    val latest = points.last().totalMonthlyCost
+    if (average > 0) {
+        val diffPercent = ((latest - average) / average) * 100
+        if (abs(diffPercent) >= 10) {
+            val comparison = if (diffPercent > 0) "higher" else "lower"
+            insights.add(
+                "This week is ${String.format("%.0f", abs(diffPercent))}% $comparison " +
+                        "than your average of $currency ${String.format("%.0f", average)}."
+            )
+        }
+    }
+
+    val total = categoryBreakdown.sumOf { it.second }
+    val top = categoryBreakdown.maxByOrNull { it.second }
+    if (top != null && total > 0) {
+        val share = (top.second / total) * 100
+        if (share >= 40) {
+            insights.add("${top.first} makes up ${String.format("%.0f", share)}% of your monthly spending.")
+        }
+    }
+
+    return insights.take(3)
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\habits\HabitsViewModelFactory.kt =====
+
+package com.szil.submonitor.ui.habits
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.szil.submonitor.data.repository.CostSnapshotRepository
+import com.szil.submonitor.data.repository.ExchangeRateRepository
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+
+class HabitsViewModelFactory(
+    private val snapshotRepository: CostSnapshotRepository,
+    private val subscriptionRepository: SubscriptionRepository,
+    private val wageRepository: WageRepository,
+    private val exchangeRateRepository: ExchangeRateRepository
+) : ViewModelProvider.Factory {
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(HabitsViewModel::class.java)) {
+            @Suppress("UNCHECKED_CAST")
+            return HabitsViewModel(
+                snapshotRepository,
+                subscriptionRepository,
+                wageRepository,
+                exchangeRateRepository
+            ) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\habits\SpendingHabitsScreen.kt =====
+
+package com.szil.submonitor.ui.habits
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+
+enum class MetricType { COST, HOURS }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SpendingHabitsScreen(viewModel: HabitsViewModel) {
+    val uiState by viewModel.uiState.collectAsState()
+    val insights by viewModel.insights.collectAsState()
+    val categoryBreakdown by viewModel.categoryBreakdown.collectAsState()
+    var selectedMetric by remember { mutableStateOf(MetricType.COST) }
+
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Spending Habits") }) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(padding)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            if (uiState.points.size < 2) {
+                EmptyHabitsState()
+            } else {
+                uiState.percentChangeFromPrevious?.let { change ->
+                    SectionCard {
+                        TrendCallout(change)
+                    }
+                }
+
+                if (insights.isNotEmpty()) {
+                    SectionCard(title = "Insights") {
+                        InsightsSection(insights = insights)
+                    }
+                }
+
+                SectionCard(
+                    title = if (selectedMetric == MetricType.COST) "Monthly cost trend" else "Hours worked trend"
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedMetric == MetricType.COST,
+                            onClick = { selectedMetric = MetricType.COST },
+                            label = { Text("Cost") }
+                        )
+                        FilterChip(
+                            selected = selectedMetric == MetricType.HOURS,
+                            onClick = { selectedMetric = MetricType.HOURS },
+                            label = { Text("Hours") }
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    ) {
+                        TimeRange.entries.forEach { range ->
+                            FilterChip(
+                                selected = uiState.selectedRange == range,
+                                onClick = { viewModel.selectRange(range) },
+                                label = { Text(range.label) }
+                            )
+                        }
+                    }
+
+                    CostTrendChart(
+                        points = uiState.points,
+                        metric = selectedMetric,
+                        currency = uiState.currency,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                    )
+                }
+
+                if (categoryBreakdown.isNotEmpty()) {
+                    SectionCard(title = "Spending by category") {
+                        CategoryPieChart(
+                            breakdown = categoryBreakdown,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            if (title != null) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun InsightsSection(insights: List<String>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 0.dp)
+    ) {
+        insights.forEach { insight ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .background(
+                        MaterialTheme.colorScheme.secondaryContainer,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = insight,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyHabitsState() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 64.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "Not enough data yet",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Text(
+            text = "Check back after a couple of weeks to see your spending trend.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp)
+        )
+    }
+}
+
+
+@Composable
+private fun TrendCallout(percentChange: Double) {
+    val isUp = percentChange > 0
+    val color = if (isUp) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val arrow = if (isUp) "▲" else "▼"
+
+    Text(
+        text = "$arrow ${String.format("%.1f", kotlin.math.abs(percentChange))}% vs last week",
+        style = MaterialTheme.typography.titleLarge,
+        color = color
+    )
+}
+
+private fun valueOf(point: SnapshotPoint, metric: MetricType): Double =
+    if (metric == MetricType.COST) point.totalMonthlyCost else point.hoursWorkedPerMonth
+
+private fun formatValue(value: Double, metric: MetricType, currency: String): String =
+    if (metric == MetricType.COST) "$currency ${String.format("%.0f", value)}"
+    else "${String.format("%.1f", value)}h"
+
+@Composable
+private fun CostTrendChart(
+    points: List<SnapshotPoint>,
+    metric: MetricType,
+    currency: String,
+    modifier: Modifier = Modifier
+) {
+    val lineColor = MaterialTheme.colorScheme.primary
+    val fillColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val shortFormat = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+    val longFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+
+    var selectedIndex by remember { mutableStateOf<Int?>(null) }
+
+    val values = points.map { valueOf(it, metric) }
+    val minValue = values.min()
+    val maxValue = values.max()
+
+    val weekLabel = { start: Long ->
+        val end = start + 6L * 24 * 60 * 60 * 1000
+        "${shortFormat.format(Date(start))} – ${longFormat.format(Date(end))}"
+    }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "High ${formatValue(maxValue, metric, currency)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = labelColor
+            )
+            Text(
+                text = "Low ${formatValue(minValue, metric, currency)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = labelColor
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(points, metric) {
+                    detectTapGestures { offset ->
+                        val index = nearestIndex(offset.x, points.size, size.width, 8.dp.toPx())
+                        selectedIndex = if (selectedIndex == index) null else index
+                    }
+                }
+                .pointerInput(points, metric) {
+                    detectDragGestures(
+                        onDrag = { change, _ ->
+                            selectedIndex = nearestIndex(change.position.x, points.size, size.width, 8.dp.toPx())
+                        },
+                        onDragEnd = { selectedIndex = null },
+                        onDragCancel = { selectedIndex = null }
+                    )
+                }
+        ) {
+            val range = (maxValue - minValue).takeIf { it > 0 } ?: 1.0
+            val paddingPx = 8.dp.toPx()
+            val axisLabelHeight = 28.dp.toPx()
+            val chartWidth = size.width - paddingPx * 2
+            val chartHeight = size.height - paddingPx * 2 - axisLabelHeight
+            val chartBottom = paddingPx + chartHeight
+            val stepX = if (points.size > 1) chartWidth / (points.size - 1) else 0f
+
+            listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
+                val y = paddingPx + chartHeight * fraction
+                drawLine(gridColor, Offset(paddingPx, y), Offset(size.width - paddingPx, y), 1f)
+            }
+
+            val coordinates = points.mapIndexed { index, point ->
+                val x = paddingPx + stepX * index
+                val normalized = (valueOf(point, metric) - minValue) / range
+                val y = paddingPx + chartHeight - (normalized * chartHeight).toFloat()
+                Offset(x, y)
+            }
+
+            val linePath = Path().apply {
+                moveTo(coordinates.first().x, coordinates.first().y)
+                for (i in 0 until coordinates.size - 1) {
+                    val p0 = coordinates[i]
+                    val p1 = coordinates[i + 1]
+                    val midX = (p0.x + p1.x) / 2
+                    cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                }
+            }
+
+            val fillPath = Path().apply {
+                addPath(linePath)
+                lineTo(coordinates.last().x, chartBottom)
+                lineTo(coordinates.first().x, chartBottom)
+                close()
+            }
+            drawPath(fillPath, color = fillColor)
+            drawPath(linePath, color = lineColor, style = Stroke(width = 4f, cap = StrokeCap.Round))
+
+            coordinates.forEachIndexed { index, point ->
+                val isSelected = index == selectedIndex
+                val isLast = index == coordinates.lastIndex && selectedIndex == null
+                val radius = if (isSelected || isLast) 7f else 4f
+                drawCircle(color = lineColor, radius = radius, center = point)
+                if (isSelected || isLast) {
+                    drawCircle(color = Color.White, radius = 3f, center = point)
+                }
+            }
+
+            val axisBaseline = chartBottom + 20.dp.toPx()
+            val axisPaint = android.graphics.Paint().apply {
+                isAntiAlias = true
+                color = labelColor.toArgb()
+                textSize = 12.sp.toPx()
+            }
+
+            val selected = selectedIndex
+            if (selected == null) {
+                // No selection: first and last dates on the x axis
+                axisPaint.textAlign = android.graphics.Paint.Align.LEFT
+                drawContext.canvas.nativeCanvas.drawText(
+                    shortFormat.format(Date(points.first().weekStartDate)),
+                    paddingPx, axisBaseline, axisPaint
+                )
+                axisPaint.textAlign = android.graphics.Paint.Align.RIGHT
+                drawContext.canvas.nativeCanvas.drawText(
+                    shortFormat.format(Date(points.last().weekStartDate)),
+                    size.width - paddingPx, axisBaseline, axisPaint
+                )
+            } else {
+                val point = coordinates[selected]
+
+                // Scrub line runs down to the x axis label
+                drawLine(
+                    color = lineColor.copy(alpha = 0.4f),
+                    start = Offset(point.x, paddingPx),
+                    end = Offset(point.x, chartBottom + 6.dp.toPx()),
+                    strokeWidth = 1f
+                )
+
+                // Exact week on the x axis, centered under the point
+                val dateLabel = weekLabel(points[selected].weekStartDate)
+                axisPaint.apply {
+                    color = lineColor.toArgb()
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    textAlign = android.graphics.Paint.Align.CENTER
+                }
+                val dateHalfWidth = axisPaint.measureText(dateLabel) / 2
+                val dateX = point.x.coerceIn(dateHalfWidth, size.width - dateHalfWidth)
+                drawContext.canvas.nativeCanvas.drawText(dateLabel, dateX, axisBaseline, axisPaint)
+
+                // Value bubble (unchanged)
+                val label = formatValue(valueOf(points[selected], metric), metric, currency)
+                val textPaint = android.graphics.Paint().apply {
+                    color = labelColor.toArgb()
+                    textSize = 12.sp.toPx()
+                    textAlign = android.graphics.Paint.Align.CENTER
+                }
+                val bgPaint = android.graphics.Paint().apply {
+                    color = surfaceColor.toArgb()
+                }
+                val textWidth = textPaint.measureText(label)
+                val labelY = (point.y - 16.dp.toPx()).coerceAtLeast(paddingPx + 14.sp.toPx())
+
+                drawContext.canvas.nativeCanvas.apply {
+                    drawRoundRect(
+                        point.x - textWidth / 2 - 8.dp.toPx(),
+                        labelY - 14.sp.toPx(),
+                        point.x + textWidth / 2 + 8.dp.toPx(),
+                        labelY + 4.dp.toPx(),
+                        8f, 8f, bgPaint
+                    )
+                    drawText(label, point.x, labelY, textPaint)
+                }
+            }
+        }
+    }
+}
+
+private fun nearestIndex(x: Float, count: Int, canvasWidth: Int, padding: Float): Int {
+    if (count <= 1) return 0
+    val step = (canvasWidth - padding * 2) / (count - 1)
+    return ((x - padding) / step).roundToInt().coerceIn(0, count - 1)
+}
+
+@Composable
+private fun CategoryPieChart(
+    breakdown: List<Pair<String, Double>>,
+    modifier: Modifier = Modifier
+) {
+    val colors = listOf(
+        Color(0xFFE91E63), Color(0xFF2196F3), Color(0xFF4CAF50),
+        Color(0xFFFF9800), Color(0xFF9C27B0), Color(0xFF607D8B)
+    )
+    val total = breakdown.sumOf { it.second }.takeIf { it > 0 } ?: 1.0
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .padding(vertical = 8.dp)
+        ) {
+            var startAngle = -90f
+            val diameter = minOf(size.width, size.height)
+            val topLeft = Offset(
+                (size.width - diameter) / 2f,
+                (size.height - diameter) / 2f
+            )
+            breakdown.forEachIndexed { index, (_, value) ->
+                val sweep = (value / total * 360.0).toFloat()
+                drawArc(
+                    color = colors[index % colors.size],
+                    startAngle = startAngle,
+                    sweepAngle = sweep,
+                    useCenter = true,
+                    topLeft = topLeft,
+                    size = androidx.compose.ui.geometry.Size(diameter, diameter)
+                )
+                startAngle += sweep
+            }
+        }
+
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp)
+        ) {
+            breakdown.forEachIndexed { index, (category, value) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .background(colors[index % colors.size], CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = category,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${String.format("%.0f", value / total * 100)}%",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\navigation\NavigationItem.kt =====
+
+package com.szil.submonitor.ui.navigation
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.graphics.vector.ImageVector
+
+enum class NavigationItem(val label: String, val icon: ImageVector) {
+    DASHBOARD("Home", Icons.Default.Home),
+    HABITS("Habits", Icons.Default.BarChart),
+    ADD("Add", Icons.Default.AddCircle),
+    SETTINGS("Settings", Icons.Default.Settings),
+    ABOUT("About", Icons.Default.Info)
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\settings\SettingsScreen.kt =====
+
+package com.szil.submonitor.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.szil.submonitor.domain.model.SUPPORTED_CURRENCIES
+import com.szil.submonitor.domain.model.annualSalaryToHourlyWage
+import com.szil.submonitor.domain.model.hourlyWageToAnnualSalary
+import com.szil.submonitor.domain.model.hourlyWageToMonthlySalary
+import com.szil.submonitor.domain.model.monthlySalaryToHourlyWage
+
+enum class WageInputMode { HOURLY, ANNUAL_SALARY, MONTHLY_SALARY }
+
+private val decimalRegex = Regex("^\\d*\\.?\\d{0,2}$")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    onNavigateBack: () -> Unit
+) {
+    val currentWage by viewModel.hourlyWage.collectAsState()
+    val currentWageCurrency by viewModel.wageCurrency.collectAsState()
+    val currentMode by viewModel.wageInputMode.collectAsState()
+    val currentSalaryInput by viewModel.lastSalaryInput.collectAsState()
+    val currentHoursPerWeek by viewModel.lastHoursPerWeek.collectAsState()
+
+    var hourlyWage by remember { mutableStateOf(0.0) }
+    var hoursPerWeek by remember { mutableStateOf(40.0) }
+
+    var mode by remember { mutableStateOf(WageInputMode.HOURLY) }
+    var amountText by remember { mutableStateOf("") }
+    var hoursPerWeekText by remember { mutableStateOf("40") }
+    var wageCurrency by remember { mutableStateOf(currentWageCurrency) }
+    var currencyExpanded by remember { mutableStateOf(false) }
+    var pendingReset by remember { mutableStateOf(false) }
+    var initialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentWage, currentMode, currentSalaryInput, currentHoursPerWeek, currentWageCurrency) {
+        if (!initialized && (currentWage > 0 || currentSalaryInput > 0)) {
+            mode = try { WageInputMode.valueOf(currentMode) } catch (e: Exception) { WageInputMode.HOURLY }
+            wageCurrency = currentWageCurrency
+            hoursPerWeek = currentHoursPerWeek.takeIf { it > 0 } ?: 40.0
+            hoursPerWeekText = hoursPerWeek.toString()
+
+            hourlyWage = when (mode) {
+                WageInputMode.HOURLY -> currentWage
+                WageInputMode.ANNUAL_SALARY -> annualSalaryToHourlyWage(currentSalaryInput, hoursPerWeek)
+                WageInputMode.MONTHLY_SALARY -> monthlySalaryToHourlyWage(currentSalaryInput, hoursPerWeek)
+            }
+
+            amountText = when (mode) {
+                WageInputMode.HOURLY -> String.format("%.2f", hourlyWage)
+                WageInputMode.ANNUAL_SALARY -> String.format("%.2f", currentSalaryInput)
+                WageInputMode.MONTHLY_SALARY -> String.format("%.2f", currentSalaryInput)
+            }
+            initialized = true
+        }
+    }
+
+     fun switchMode(newMode: WageInputMode) {
+        amountText = when (newMode) {
+            WageInputMode.HOURLY -> String.format("%.2f", hourlyWage)
+            WageInputMode.ANNUAL_SALARY -> String.format("%.2f", hourlyWageToAnnualSalary(hourlyWage, hoursPerWeek))
+            WageInputMode.MONTHLY_SALARY -> String.format("%.2f", hourlyWageToMonthlySalary(hourlyWage, hoursPerWeek))
+        }
+        mode = newMode
+    }
+
+      fun onAmountChanged(input: String) {
+        if (!input.matches(decimalRegex)) return
+        amountText = input
+        val parsed = input.toDoubleOrNull() ?: return
+        hourlyWage = when (mode) {
+            WageInputMode.HOURLY -> parsed
+            WageInputMode.ANNUAL_SALARY -> annualSalaryToHourlyWage(parsed, hoursPerWeek)
+            WageInputMode.MONTHLY_SALARY -> monthlySalaryToHourlyWage(parsed, hoursPerWeek)
+        }
+    }
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Settings") }) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+        ) {
+
+            Text(
+                text = "What type of payment are you offered?",
+                modifier = Modifier.padding(top = 16.dp)
+            )
+
+            Row {
+                RadioButton(
+                    selected = mode == WageInputMode.HOURLY,
+                    onClick = { switchMode(WageInputMode.HOURLY) })
+                Text(text = "Hourly", modifier = Modifier.padding(top = 12.dp))
+            }
+            Row {
+                RadioButton(
+                    selected = mode == WageInputMode.MONTHLY_SALARY,
+                    onClick = { switchMode(WageInputMode.MONTHLY_SALARY) })
+                Text(text = "Monthly salary", modifier = Modifier.padding(top = 12.dp))
+            }
+            Row {
+                RadioButton(
+                    selected = mode == WageInputMode.ANNUAL_SALARY,
+                    onClick = { switchMode(WageInputMode.ANNUAL_SALARY) })
+                Text(text = "Annual salary", modifier = Modifier.padding(top = 12.dp))
+            }
+
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = ::onAmountChanged,
+                label = {
+                    Text(
+                        when (mode) {
+                            WageInputMode.HOURLY -> "Hourly wage"
+                            WageInputMode.ANNUAL_SALARY -> "Annual salary"
+                            WageInputMode.MONTHLY_SALARY -> "Monthly salary"
+                        }
+                    )
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.padding(top = 16.dp)
+            )
+
+            if (mode != WageInputMode.HOURLY) {
+                OutlinedTextField(
+                    value = hoursPerWeekText,
+                    onValueChange = { input ->
+                        hoursPerWeekText = input
+                        input.toDoubleOrNull()?.takeIf { it > 0 }?.let { hoursPerWeek = it }
+                    },
+                    label = { Text("Hours worked per week") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+
+            Text(text = "Your Used Currency", modifier = Modifier.padding(top = 16.dp))
+            Box(modifier = Modifier.padding(top = 4.dp)) {
+                OutlinedTextField(
+                    value = wageCurrency,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Currency") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable { currencyExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = currencyExpanded,
+                    onDismissRequest = { currencyExpanded = false }
+                ) {
+                    SUPPORTED_CURRENCIES.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option) },
+                            onClick = {
+                                wageCurrency = option
+                                currencyExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    if (hourlyWage > 0) {
+                        viewModel.setHourlyWage(hourlyWage)
+                        viewModel.setWageCurrency(wageCurrency)
+                        val salaryValue = amountText.toDoubleOrNull() ?: 0.0
+                        viewModel.setWageInputDetails(mode.name, salaryValue, hoursPerWeek)
+                        onNavigateBack()
+                    }
+                },
+                modifier = Modifier.padding(top = 16.dp)
+            ) {
+                Text("Save")
+            }
+
+            TextButton(
+                onClick = { pendingReset = true },
+                modifier = Modifier.padding(top = 24.dp)
+            ) {
+                Text("Reset all data", color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        if (pendingReset) {
+            AlertDialog(
+                onDismissRequest = { pendingReset = false },
+                title = { Text("Reset all data?") },
+                text = { Text("This will permanently delete all subscriptions and wage settings. This cannot be undone.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.resetAllData()
+                        pendingReset = false
+                        onNavigateBack()
+                    }) { Text("Reset", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingReset = false }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\settings\SettingsViewModel.kt =====
+
+package com.szil.submonitor.ui.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.szil.submonitor.data.repository.CostSnapshotRepository
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class SettingsViewModel(
+    private val wageRepository: WageRepository,
+    private val subscriptionRepository: SubscriptionRepository
+) : ViewModel() {
+
+    val hourlyWage = wageRepository.hourlyWage.stateIn(
+        scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = 0.0
+    )
+    val wageCurrency = wageRepository.wageCurrency.stateIn(
+        scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = "RON"
+    )
+    val wageInputMode = wageRepository.wageInputMode.stateIn(
+        scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = "HOURLY"
+    )
+    val lastSalaryInput = wageRepository.lastSalaryInput.stateIn(
+        scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = 0.0
+    )
+    val lastHoursPerWeek = wageRepository.lastHoursPerWeek.stateIn(
+        scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = 40.0
+    )
+
+    fun setHourlyWage(wage: Double) {
+        viewModelScope.launch { wageRepository.setHourlyWage(wage) }
+    }
+    fun setWageCurrency(currency: String) {
+        viewModelScope.launch { wageRepository.setWageCurrency(currency) }
+    }
+    fun setWageInputDetails(mode: String, salaryInput: Double, hoursPerWeek: Double) {
+        viewModelScope.launch { wageRepository.setWageInputDetails(mode, salaryInput, hoursPerWeek) }
+    }
+
+    fun resetAllData() {
+        viewModelScope.launch {
+            wageRepository.resetAll()
+            subscriptionRepository.deleteAllSubscriptions()
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\settings\SettingsViewModelFactory.kt =====
+
+package com.szil.submonitor.ui.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+
+class SettingsViewModelFactory(
+    private val wageRepository: WageRepository,
+    private val subscriptionRepository: SubscriptionRepository
+) : ViewModelProvider.Factory {
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(SettingsViewModel::class.java)) {
+            @Suppress("UNCHECKED_CAST")
+            return SettingsViewModel(wageRepository, subscriptionRepository) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\theme\Color.kt =====
+
+package com.szil.submonitor.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+val Purple80 = Color(0xFFD0BCFF)
+val PurpleGrey80 = Color(0xFFCCC2DC)
+val Pink80 = Color(0xFFEFB8C8)
+
+val Purple40 = Color(0xFF6650a4)
+val PurpleGrey40 = Color(0xFF625b71)
+val Pink40 = Color(0xFF7D5260)
+
+===== app\src\main\java\com\szil\submonitor\ui\theme\Theme.kt =====
+
+package com.szil.submonitor.ui.theme
+
+import android.app.Activity
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+
+// Light scheme — warm stone paper, amber ink
+private val LightColorScheme = lightColorScheme(
+    primary = Color(0xFFF59E0B),           // Amber 500
+    onPrimary = Color(0xFF1F2937),         // Gray 800 (near-black text on amber)
+    primaryContainer = Color(0xFFFDE68A),  // Amber 200
+    onPrimaryContainer = Color(0xFF78350F),// Amber 900
+    secondary = Color(0xFF78716C),         // Stone 500
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE7E5E4),// Stone 200
+    onSecondaryContainer = Color(0xFF44403C),// Stone 700
+    tertiary = Color(0xFF57534E),          // Stone 600
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFD6D3D1), // Stone 300
+    onTertiaryContainer = Color(0xFF292524),// Stone 800
+    background = Color(0xFFFAFAF9),        // Stone 50
+    onBackground = Color(0xFF1C1917),      // Stone 900
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1C1917),
+    surfaceVariant = Color(0xFFF5F5F4),    // Stone 100
+    onSurfaceVariant = Color(0xFF57534E),
+    outline = Color(0xFFA8A29E),           // Stone 400
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF991B1B)
+)
+
+// Dark scheme — charcoal workshop, glowing amber
+private val DarkColorScheme = darkColorScheme(
+    primary = Color(0xFFFBBF24),           // Amber 400 (slightly lighter for dark)
+    onPrimary = Color(0xFF1F2937),
+    primaryContainer = Color(0xFFB45309),  // Amber 700
+    onPrimaryContainer = Color(0xFFFEF3C7),// Amber 100
+    secondary = Color(0xFFA8A29E),         // Stone 400
+    onSecondary = Color(0xFF1C1917),
+    secondaryContainer = Color(0xFF44403C),// Stone 700
+    onSecondaryContainer = Color(0xFFE7E5E4),
+    tertiary = Color(0xFFD6D3D1),          // Stone 300
+    onTertiary = Color(0xFF1C1917),
+    tertiaryContainer = Color(0xFF57534E), // Stone 600
+    onTertiaryContainer = Color(0xFFF5F5F4),
+    background = Color(0xFF111827),        // Gray 900 (charcoal)
+    onBackground = Color(0xFFF5F5F4),      // Stone 100
+    surface = Color(0xFF1F2937),           // Gray 800
+    onSurface = Color(0xFFFAFAF9),
+    surfaceVariant = Color(0xFF374151),    // Gray 700
+    onSurfaceVariant = Color(0xFFD6D3D1),
+    outline = Color(0xFF57534E),
+    error = Color(0xFFEF4444),
+    onError = Color(0xFF1F2937),
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2)
+)
+
+@Composable
+fun SubMonitorTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,         // Disabled by default — brand colors are intentional
+    content: @Composable () -> Unit
+) {
+    val colorScheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val context = LocalContext.current
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as Activity).window
+            window.statusBarColor = colorScheme.background.toArgb()
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = Typography,
+        content = content
+    )
+}
+
+===== app\src\main\java\com\szil\submonitor\ui\theme\Type.kt =====
+
+package com.szil.submonitor.ui.theme
+
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+// Set of Material typography styles to start with
+val Typography = Typography(
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.5.sp
+    )
+    /* Other default text styles to override
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = 0.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.5.sp
+    )
+    */
+)
+
+===== app\src\main\java\com\szil\submonitor\ui\MainScreen.kt =====
+
+    package com.szil.submonitor.ui
+
+    import androidx.compose.foundation.layout.padding
+    import androidx.compose.foundation.pager.HorizontalPager
+    import androidx.compose.foundation.pager.rememberPagerState
+    import androidx.compose.material3.Icon
+    import androidx.compose.material3.NavigationBar
+    import androidx.compose.material3.NavigationBarItem
+    import androidx.compose.material3.Scaffold
+    import androidx.compose.material3.Text
+    import androidx.compose.runtime.Composable
+    import androidx.compose.runtime.LaunchedEffect
+    import androidx.compose.runtime.getValue
+    import androidx.compose.runtime.rememberCoroutineScope
+    import androidx.compose.ui.Modifier
+    import androidx.compose.foundation.layout.fillMaxSize
+    import androidx.compose.foundation.shape.CircleShape
+    import androidx.compose.material3.FloatingActionButton
+    import androidx.compose.material3.MaterialTheme
+    import androidx.compose.runtime.collectAsState
+    import kotlinx.coroutines.launch
+    import com.szil.submonitor.domain.model.Subscription
+    import com.szil.submonitor.ui.about.AboutScreen
+    import com.szil.submonitor.ui.addsubscription.AddSubscriptionScreen
+    import com.szil.submonitor.ui.addsubscription.AddSubscriptionViewModel
+    import com.szil.submonitor.ui.dashboard.DashboardScreen
+    import com.szil.submonitor.ui.dashboard.DashboardViewModel
+    import com.szil.submonitor.ui.habits.SpendingHabitsScreen
+    import com.szil.submonitor.ui.navigation.NavigationItem
+    import com.szil.submonitor.ui.settings.SettingsScreen
+    import com.szil.submonitor.ui.settings.SettingsViewModel
+    import androidx.compose.foundation.layout.Box
+    import androidx.compose.foundation.layout.WindowInsets
+    import androidx.compose.foundation.layout.offset
+    import androidx.compose.foundation.layout.size
+    import androidx.compose.ui.Alignment
+    import androidx.compose.ui.unit.dp
+    import androidx.activity.enableEdgeToEdge
+    import androidx.compose.runtime.remember
+    import androidx.compose.ui.platform.LocalContext
+    import androidx.lifecycle.viewmodel.compose.viewModel
+    import com.szil.submonitor.AppDatabase
+    import com.szil.submonitor.data.repository.CostSnapshotRepository
+    import com.szil.submonitor.data.repository.ExchangeRateRepository
+    import com.szil.submonitor.data.repository.SubscriptionRepository
+    import com.szil.submonitor.data.repository.WageRepository
+    import com.szil.submonitor.ui.habits.HabitsViewModel
+    import com.szil.submonitor.ui.habits.HabitsViewModelFactory
+
+
+    @Composable
+    fun MainScreen(
+        dashboardViewModel: DashboardViewModel,
+        addViewModel: AddSubscriptionViewModel,
+        settingsViewModel: SettingsViewModel,
+        onEditSubscription: (Subscription) -> Unit
+    ) {
+        val tabs = NavigationItem.entries
+        val pagerState = rememberPagerState(initialPage = 0) { tabs.size }
+        val scope = rememberCoroutineScope()
+        val currentTab = tabs[pagerState.currentPage]
+
+        Scaffold(
+            bottomBar = {
+                Box {
+                    NavigationBar {
+                        tabs.forEach { tab ->
+                            if (tab == NavigationItem.ADD) {
+                                NavigationBarItem(
+                                    selected = false,
+                                    onClick = {},
+                                    icon = {},
+                                    enabled = false
+                                )
+                            } else {
+                                NavigationBarItem(
+                                    selected = currentTab == tab,
+                                    onClick = { scope.launch { pagerState.scrollToPage(tab.ordinal) } },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    FloatingActionButton(
+                        onClick = { scope.launch { pagerState.scrollToPage(NavigationItem.ADD.ordinal) } },
+                        shape = CircleShape,
+                        containerColor = if (currentTab == NavigationItem.ADD)
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-20).dp)
+                            .size(90.dp)
+                    ) {
+                        Icon(
+                            imageVector = NavigationItem.ADD.icon,
+                            contentDescription = NavigationItem.ADD.label,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+            }
+        ) { padding ->
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 2,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) { page ->
+                when (tabs[page]) {
+                    NavigationItem.DASHBOARD -> {
+                        val uiState by dashboardViewModel.uiState.collectAsState()
+                        DashboardScreen(
+                            uiState = uiState,
+                            onSubscriptionClick = onEditSubscription,
+                            onSettingsClick = { scope.launch { pagerState.scrollToPage(NavigationItem.SETTINGS.ordinal) } },
+                            onDeleteSelected = { subs -> dashboardViewModel.deleteSelected(subs) },
+                            onDeleteAll = { dashboardViewModel.deleteAll() },
+                            onAddClick = { scope.launch { pagerState.scrollToPage(NavigationItem.ADD.ordinal) } }
+                        )
+                    }
+                    NavigationItem.HABITS -> {
+                        val context = LocalContext.current
+                        val habitsFactory = remember {
+                            HabitsViewModelFactory(
+                                CostSnapshotRepository(AppDatabase.getInstance(context).costSnapshotDao()),
+                                SubscriptionRepository(AppDatabase.getInstance(context).subscriptionDao()),
+                                WageRepository(context),
+                                ExchangeRateRepository()
+                            )
+                        }
+                        val habitsViewModel: HabitsViewModel = viewModel(factory = habitsFactory)
+                        SpendingHabitsScreen(viewModel = habitsViewModel)
+                    }
+
+                    NavigationItem.ADD -> AddSubscriptionScreen(
+                        viewModel = addViewModel,
+                        existingSubscription = null,
+                        onNavigateBack = { scope.launch { pagerState.scrollToPage(NavigationItem.DASHBOARD.ordinal) } }
+                    )
+                    NavigationItem.SETTINGS -> SettingsScreen(
+                        viewModel = settingsViewModel,
+                        onNavigateBack = { scope.launch { pagerState.scrollToPage(NavigationItem.DASHBOARD.ordinal) } }
+                    )
+                    NavigationItem.ABOUT -> AboutScreen()
+                }
+            }
+        }
+    }
+
+===== app\src\main\java\com\szil\submonitor\AppDatabase.kt =====
+
+package com.szil.submonitor
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.szil.submonitor.data.local.CostSnapshotDao
+import com.szil.submonitor.data.local.SubscriptionDao
+import com.szil.submonitor.data.local.SubscriptionEntity
+import com.szil.submonitor.data.local.CostSnapshotEntity
+
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS cost_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                weekStartDate INTEGER NOT NULL,
+                totalMonthlyCost REAL NOT NULL,
+                currency TEXT NOT NULL,
+                hoursWorkedPerMonth REAL NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+}
+
+
+@Database(entities = [SubscriptionEntity::class, CostSnapshotEntity::class], version = 4, exportSchema = true)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun subscriptionDao(): SubscriptionDao
+    abstract fun costSnapshotDao(): CostSnapshotDao
+
+    companion object {
+        @Volatile private var INSTANCE: AppDatabase? = null
+
+        fun getInstance(context: Context): AppDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    "submonitor_database"
+                )
+                    .fallbackToDestructiveMigrationFrom(2)
+                    .addMigrations(MIGRATION_3_4)
+                    .build().also { INSTANCE = it }
+            }
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\MainActivity.kt =====
+
+package com.szil.submonitor
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.szil.submonitor.domain.model.Subscription
+import com.szil.submonitor.ui.MainScreen
+import com.szil.submonitor.ui.addsubscription.AddSubscriptionScreen
+import com.szil.submonitor.ui.addsubscription.AddSubscriptionViewModel
+import com.szil.submonitor.ui.addsubscription.AddSubscriptionViewModelFactory
+import com.szil.submonitor.ui.dashboard.DashboardViewModel
+import com.szil.submonitor.ui.dashboard.DashboardViewModelFactory
+import com.szil.submonitor.ui.settings.SettingsViewModel
+import com.szil.submonitor.ui.settings.SettingsViewModelFactory
+import com.szil.submonitor.ui.theme.SubMonitorTheme
+
+sealed class Screen {
+    data object Main : Screen()
+    data class EditSubscription(val subscription: Subscription?) : Screen()
+}
+
+class MainActivity : ComponentActivity() {
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        val app = application as SubMonitorApplication
+        val dashboardFactory = DashboardViewModelFactory(
+            app.subscriptionRepository,
+            app.wageRepository,
+            app.exchangeRateRepository
+        )
+        val addFactory = AddSubscriptionViewModelFactory(app.subscriptionRepository)
+        val settingsFactory = SettingsViewModelFactory(app.wageRepository, app.subscriptionRepository)
+
+        setContent {
+            SubMonitorTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    var currentScreen by remember { mutableStateOf<Screen>(Screen.Main) }
+                    var showExitConfirmation by remember { mutableStateOf(false) }
+
+                    BackHandler(enabled = currentScreen != Screen.Main) {
+                        currentScreen = Screen.Main
+                    }
+
+                    BackHandler(enabled = currentScreen == Screen.Main) {
+                        showExitConfirmation = true
+                    }
+
+                    val dashboardViewModel: DashboardViewModel = viewModel(factory = dashboardFactory)
+                    val addViewModel: AddSubscriptionViewModel = viewModel(factory = addFactory)
+                    val settingsViewModel: SettingsViewModel = viewModel(factory = settingsFactory)
+
+                    NavigationHost(
+                        currentScreen = currentScreen,
+                        onNavigate = { currentScreen = it },
+                        dashboardViewModel = dashboardViewModel,
+                        addViewModel = addViewModel,
+                        settingsViewModel = settingsViewModel
+                    )
+
+                    if (showExitConfirmation) {
+                        AlertDialog(
+                            onDismissRequest = { showExitConfirmation = false },
+                            title = { Text("Exit app?") },
+                            text = { Text("Are you sure you want to exit?") },
+                            confirmButton = {
+                                TextButton(onClick = { finish() }) { Text("Exit") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showExitConfirmation = false }) { Text("Cancel") }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationHost(
+    currentScreen: Screen,
+    onNavigate: (Screen) -> Unit,
+    dashboardViewModel: DashboardViewModel,
+    addViewModel: AddSubscriptionViewModel,
+    settingsViewModel: SettingsViewModel
+) {
+    AnimatedContent(
+        targetState = currentScreen,
+        transitionSpec = {
+            val direction = when {
+                initialState is Screen.Main -> 1
+                targetState is Screen.Main -> -1
+                else -> 1
+            }
+            (slideInHorizontally(
+                animationSpec = tween(300),
+                initialOffsetX = { fullWidth -> direction * fullWidth }
+            ) + fadeIn(animationSpec = tween(300))) togetherWith
+                    (slideOutHorizontally(
+                        animationSpec = tween(300),
+                        targetOffsetX = { fullWidth -> -direction * fullWidth }
+                    ) + fadeOut(animationSpec = tween(300)))
+        },
+        label = "screen_transition"
+    ) { screen ->
+        when (screen) {
+            is Screen.Main -> {
+                MainScreen(
+                    dashboardViewModel = dashboardViewModel,
+                    addViewModel = addViewModel,
+                    settingsViewModel = settingsViewModel,
+                    onEditSubscription = { sub -> onNavigate(Screen.EditSubscription(sub)) }
+                )
+            }
+
+            is Screen.EditSubscription -> {
+                AddSubscriptionScreen(
+                    viewModel = addViewModel,
+                    existingSubscription = screen.subscription,
+                    onNavigateBack = { onNavigate(Screen.Main) }
+                )
+            }
+        }
+    }
+}
+
+===== app\src\main\java\com\szil\submonitor\SubMonitorApplication.kt =====
+
+package com.szil.submonitor
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import com.szil.submonitor.data.repository.CostSnapshotRepository
+import com.szil.submonitor.data.repository.ExchangeRateRepository
+import com.szil.submonitor.data.repository.SubscriptionRepository
+import com.szil.submonitor.data.repository.WageRepository
+import com.szil.submonitor.notification.RenewalReminderWorker
+import java.util.concurrent.TimeUnit
+
+class SubMonitorApplication : Application() {
+
+    val subscriptionRepository: SubscriptionRepository by lazy {
+        SubscriptionRepository(AppDatabase.getInstance(this).subscriptionDao())
+    }
+
+    val wageRepository: WageRepository by lazy {
+        WageRepository(this)
+    }
+
+    val exchangeRateRepository: ExchangeRateRepository by lazy {
+        ExchangeRateRepository()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        scheduleRenewalReminders()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                "renewal_reminders",
+                "Renewal Reminders",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifies you when a subscription is about to renew"
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun scheduleRenewalReminders() {
+        val request = PeriodicWorkRequestBuilder<RenewalReminderWorker>(1, TimeUnit.DAYS).build()
+
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "renewal_reminder_check",
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
+
+    val costSnapshotRepository: CostSnapshotRepository by lazy {
+        CostSnapshotRepository(AppDatabase.getInstance(this).costSnapshotDao())
+    }
+}
+
+===== app\src\main\res\drawable\ic_launcher_background.xml =====
+
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1F2937"
+        android:pathData="M0,0h108v108h-108z" />
+</vector>
+
+===== app\src\main\res\drawable\ic_launcher_foreground.xml =====
+
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:scaleX="0.101"
+        android:scaleY="0.101"
+        android:translateX="22"
+        android:translateY="29.1">
+
+        <path
+            android:fillColor="#F59E0B"
+            android:strokeColor="#00000000"
+            android:strokeWidth="2"
+            android:pathData="
+                M272,262
+                C240,290 175,285 140,245
+                C98,205 108,125 175,70
+                C230,28 290,16 350,16
+                C490,16 604,110 604,235
+                C604,360 520,455 380,466
+                C330,470 280,452 255,430
+                C320,425 400,420 460,380
+                C510,345 535,300 535,240
+                C535,130 460,58 350,58
+                C280,58 215,95 180,145
+                C160,175 165,215 190,240
+                C215,262 248,266 272,262
+                Z
+
+                M500,88
+                C490,150 400,290 320,385
+                C295,415 275,440 255,448
+                C205,456 140,468 85,470
+                C50,470 28,458 30,440
+                C32,420 70,410 110,414
+                C150,425 185,438 218,418
+                C262,360 340,222 410,140
+                C440,105 470,85 500,88
+                Z
+
+                M62,441
+                C78,451 108,453 132,446
+                C108,437 78,432 62,441
+                Z" />
+    </group>
+</vector>
+
+===== app\src\main\res\mipmap-anydpi\ic_launcher.xml =====
+
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+
+===== app\src\main\res\mipmap-anydpi\ic_launcher_round.xml =====
+
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+
+===== app\src\main\res\values\colors.xml =====
+
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="purple_200">#FFBB86FC</color>
+    <color name="purple_500">#FF6200EE</color>
+    <color name="purple_700">#FF3700B3</color>
+    <color name="teal_200">#FF03DAC5</color>
+    <color name="teal_700">#FF018786</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
+
+===== app\src\main\res\values\strings.xml =====
+
+<resources>
+    <string name="app_name">Dues</string>
+</resources>
+
+===== app\src\main\res\values\themes.xml =====
+
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.MyApplication" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
+
+===== app\src\main\res\xml\backup_rules.xml =====
+
+<?xml version="1.0" encoding="utf-8"?><!--
+   Sample backup rules file; uncomment and customize as necessary.
+   See https://developer.android.com/guide/topics/data/autobackup
+   for details.
+   Note: This file is ignored for devices older than API 31
+   See https://developer.android.com/about/versions/12/backup-restore
+-->
+<full-backup-content>
+    <!--
+   <include domain="sharedpref" path="."/>
+   <exclude domain="sharedpref" path="device.xml"/>
+-->
+</full-backup-content>
+
+===== app\src\main\res\xml\data_extraction_rules.xml =====
+
+<?xml version="1.0" encoding="utf-8"?><!--
+   Sample data extraction rules file; uncomment and customize as necessary.
+   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
+   for details.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- TODO: Use <include> and <exclude> to control what is backed up.
+        <include .../>
+        <exclude .../>
+        -->
+    </cloud-backup>
+    <!--
+    <device-transfer>
+        <include .../>
+        <exclude .../>
+    </device-transfer>
+    -->
+</data-extraction-rules>
+
+===== app\src\main\AndroidManifest.xml =====
+
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:name=".SubMonitorApplication"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MyApplication">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="Dues"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+
+</manifest>
+
+===== app\src\test\java\com\szil\submonitor\ExampleUnitTest.kt =====
+
+package com.szil.submonitor
+
+import org.junit.Test
+
+import org.junit.Assert.*
+
+/**
+ * Example local unit test, which will execute on the development machine (host).
+ *
+ * See [testing documentation](http://d.android.com/tools/testing).
+ */
+class ExampleUnitTest {
+    @Test
+    fun addition_isCorrect() {
+        assertEquals(4, 2 + 2)
+    }
+}
+
+===== app\build.gradle.kts =====
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
+}
+
+android {
+    namespace = "com.szil.submonitor"
+    compileSdk {
+        version = release(36)
+    }
+
+    defaultConfig {
+        applicationId = "com.szil.submonitor"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = "11"
+    }
+    buildFeatures {
+        compose = true
+    }
+}
+
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.material3)
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+    implementation("com.squareup.retrofit2:retrofit:2.11.0")
+    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
+    implementation("androidx.compose.material:material-icons-extended:1.7.5")
+
+    // Room
+    implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
+
+    // DataStore (for hourly wage setting)
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // ViewModel + Compose integration
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+
+    // WorkManager (renewal reminders)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+}
+
+===== app\proguard-rules.pro =====
+
+# Add project specific ProGuard rules here.
+# You can control the set of applied configuration files using the
+# proguardFiles setting in build.gradle.
+#
+# For more details, see
+#   http://developer.android.com/guide/developing/tools/proguard.html
+
+# If your project uses WebView with JS, uncomment the following
+# and specify the fully qualified class name to the JavaScript interface
+# class:
+#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
+#   public *;
+#}
+
+# Uncomment this to preserve the line number information for
+# debugging stack traces.
+#-keepattributes SourceFile,LineNumberTable
+
+# If you keep the line number information, uncomment this to
+# hide the original source file name.
+#-renamesourcefileattribute SourceFile
+
+===== gradle\libs.versions.toml =====
+
+[versions]
+agp = "8.13.2"
+kotlin = "2.0.21"
+coreKtx = "1.10.1"
+junit = "4.13.2"
+junitVersion = "1.1.5"
+espressoCore = "3.5.1"
+lifecycleRuntimeKtx = "2.6.1"
+activityCompose = "1.8.0"
+composeBom = "2024.09.00"
+ksp = "2.0.21-1.0.28"
+material3 = "1.4.0"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
+androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
+androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+
+
+===== build.gradle.kts =====
+
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+plugins {
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.ksp) apply false
+}
+
+===== settings.gradle.kts =====
+
+pluginManagement {
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "My Application"
+include(":app")
+

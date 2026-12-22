@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -69,7 +71,9 @@ class MainActivity : ComponentActivity() {
             app.exchangeRateRepository
         )
         val addFactory = AddSubscriptionViewModelFactory(app.subscriptionRepository)
-        val settingsFactory = SettingsViewModelFactory(app.wageRepository, app.subscriptionRepository)
+        val settingsFactory = SettingsViewModelFactory(
+            app.wageRepository, app.subscriptionRepository, app.costSnapshotRepository
+        )
 
         setContent {
             SubMonitorTheme {

@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.szil.submonitor.domain.model.Subscription
 import com.szil.submonitor.domain.model.monthlyCost
 import com.szil.submonitor.domain.model.formatRenewalDate
+import com.szil.submonitor.domain.model.startOfToday
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -102,7 +103,7 @@ fun DashboardScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = if (selectionMode) "${selectedIds.size} selected" else "SubMonitor",
+                        text = if (selectionMode) "${selectedIds.size} selected" else "Dues",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -462,7 +463,7 @@ private fun SubscriptionItem(
                     modifier = Modifier.padding(top = 2.dp)
                 )
 
-                val isOverdue = subscription.nextRenewalDate < System.currentTimeMillis()
+                val isOverdue = subscription.nextRenewalDate < startOfToday()
 
                 Text(
                     text = if (isOverdue) {
